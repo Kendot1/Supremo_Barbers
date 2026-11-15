@@ -153,6 +153,20 @@ export function CustomerWorkspace({
     </div>
   );
 
+  const dynamicNavItems = useMemo(
+    () =>
+      navItems.map((item) => {
+        if (item.id === "manage") {
+          return {
+            ...item,
+            badge: pendingPayments > 0 ? pendingPayments : undefined,
+          };
+        }
+        return item;
+      }),
+    [pendingPayments],
+  );
+
   return (
     <RoleShell
       user={user}
@@ -160,7 +174,7 @@ export function CustomerWorkspace({
       eyebrow={activeSection === "home" ? `Good to see you, ${user.name.split(" ")[0]}` : "Your next good cut is close"}
       title={navItems.find((item) => item.id === activeSection)?.label || "Overview"}
       description="Book with confidence, keep your appointment details close, and spend less time managing the details."
-      navItems={navItems}
+      navItems={dynamicNavItems}
       activeSection={activeSection}
       onSectionChange={goTo}
       onLogout={onLogout}
@@ -323,7 +337,7 @@ function CustomerOverview({
         </Surface>
       </div>
 
-      <div className="flex items-center justify-between rounded-[1.35rem] border border-dashed border-border-default/80 bg-surface-sunken px-5 py-4"><div className="flex items-center gap-3"><div className="rounded-xl bg-surface-sunken p-2.5 text-text-secondary"><History className="h-4 w-4" aria-hidden="true" /></div><p className="text-sm text-text-secondary">Need to revisit a past look or leave feedback?</p></div><button type="button" onClick={onManage} className="inline-flex items-center gap-1 text-sm font-bold text-accent-rust">Open history <ArrowRight className="h-4 w-4" aria-hidden="true" /></button></div>
+      <Surface variant="outlined" className="flex items-center justify-between px-5 py-4"><div className="flex items-center gap-3"><div className="rounded-xl bg-surface-sunken p-2.5 text-text-secondary"><History className="h-4 w-4" aria-hidden="true" /></div><p className="text-sm text-text-secondary">Need to revisit a past look or leave feedback?</p></div><button type="button" onClick={onManage} className="inline-flex items-center gap-1 text-sm font-bold text-accent-rust">Open history <ArrowRight className="h-4 w-4" aria-hidden="true" /></button></Surface>
     </div>
   );
 }

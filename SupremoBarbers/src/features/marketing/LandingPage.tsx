@@ -114,24 +114,21 @@ function SectionIntro({
   return (
     <div className={`${centered ? "mx-auto text-center" : ""} max-w-2xl`}>
       <p
-        className={`mb-3 flex items-center gap-3 text-sm font-semibold ${
-          centered ? "justify-center" : ""
-        } ${dark ? "text-brand-rust" : "text-brand-rust"}`}
+        className={`mb-3 flex items-center gap-3 text-sm font-semibold ${centered ? "justify-center" : ""
+          } ${dark ? "text-brand-rust" : "text-brand-rust"}`}
       >
         <span className="h-px w-8 bg-current" aria-hidden="true" />
         {eyebrow}
       </p>
       <h2
-        className={`font-display text-3xl leading-tight tracking-[-0.03em] sm:text-4xl lg:text-5xl ${
-          dark ? "text-brand-ink" : "text-brand-ink"
-        }`}
+        className={`font-display text-3xl leading-tight tracking-[-0.03em] sm:text-4xl lg:text-5xl ${dark ? "text-brand-ink" : "text-brand-ink"
+          }`}
       >
         {title}
       </h2>
       <p
-        className={`mt-6 max-w-xl text-base leading-8 sm:text-lg ${
-          centered ? "mx-auto" : ""
-        } ${dark ? "text-brand-muted" : "text-brand-muted"}`}
+        className={`mt-6 max-w-xl text-base leading-8 sm:text-lg ${centered ? "mx-auto" : ""
+          } ${dark ? "text-brand-muted" : "text-brand-muted"}`}
       >
         {description}
       </p>
@@ -250,11 +247,10 @@ function ReviewCard({
           {Array.from({ length: 5 }, (_, starIndex) => (
             <Star
               key={`${getReviewId(review, index)}-star-${starIndex}`}
-              className={`h-4 w-4 ${
-                starIndex < rating
+              className={`h-4 w-4 ${starIndex < rating
                   ? "fill-brand-gold text-brand-rust"
                   : "text-brand-line"
-              }`}
+                }`}
               aria-hidden="true"
             />
           ))}
@@ -407,11 +403,10 @@ export function LandingPage({
                   key={item.id}
                   href={`#${item.id}`}
                   aria-current={activeSection === item.id ? "location" : undefined}
-                  className={`relative py-3 text-sm font-semibold transition-colors after:absolute after:inset-x-0 after:bottom-0 after:h-px after:origin-left after:bg-brand-gold after:transition-transform ${
-                    activeSection === item.id
+                  className={`relative py-3 text-sm font-semibold transition-colors after:absolute after:inset-x-0 after:bottom-0 after:h-px after:origin-left after:bg-brand-gold after:transition-transform ${activeSection === item.id
                       ? "text-brand-rust after:scale-x-100"
                       : "text-brand-muted after:scale-x-0 hover:text-brand-ink hover:after:scale-x-100"
-                  }`}
+                    }`}
                 >
                   {item.label}
                 </a>
@@ -510,7 +505,7 @@ export function LandingPage({
                 <Scissors className="h-4 w-4" aria-hidden="true" />
                 Classic craft · modern finish
               </p>
-              <h1 id="hero-heading" className="font-display text-4xl leading-[1.05] tracking-[-0.035em] sm:text-5xl lg:text-6xl">
+              <h1 id="hero-heading" className="font-display text-3xl sm:text-5xl lg:text-6xl leading-[1.05] tracking-[-0.035em]">
                 Stay sharp.
                 <span className="mt-3 block text-brand-rust">Look supreme.</span>
               </h1>
@@ -678,9 +673,8 @@ export function LandingPage({
               ].map((principle) => (
                 <div
                   key={principle.number}
-                  className={`border-t border-brand-line pt-5 ${
-                    principle.number === "03" ? "sm:col-span-2 sm:max-w-[calc(50%-1.25rem)]" : ""
-                  }`}
+                  className={`border-t border-brand-line pt-5 ${principle.number === "03" ? "sm:col-span-2 sm:max-w-[calc(50%-1.25rem)]" : ""
+                    }`}
                 >
                   <span className="font-mono text-xs font-bold tracking-[0.2em] text-brand-rust">{principle.number}</span>
                   <h3 className="mt-4 font-display text-2xl text-brand-ink">{principle.title}</h3>

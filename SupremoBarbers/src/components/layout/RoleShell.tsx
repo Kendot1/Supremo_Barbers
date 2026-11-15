@@ -9,6 +9,7 @@ export interface RoleNavItem {
   description: string;
   icon: LucideIcon;
   group?: string;
+  badge?: string | number;
 }
 
 interface RoleShellProps {
@@ -128,11 +129,18 @@ export function RoleShell({
                         }`}
                       >
                         <item.icon className={`h-[18px] w-[18px] shrink-0 ${active ? "text-surface-sidebar" : "text-accent-gold/80"}`} aria-hidden="true" />
-                        <span className="min-w-0">
+                        <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-semibold">{item.label}</span>
                           <span className={`block truncate text-[0.68rem] ${active ? "text-surface-sidebar/90" : "text-text-on-dark-subtle/80"}`}>{item.description}</span>
                         </span>
-                        {active && <ChevronRight className="ml-auto h-4 w-4" aria-hidden="true" />}
+                        {item.badge !== undefined && item.badge !== 0 && (
+                          <span className={`ml-auto flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[0.65rem] font-bold ${
+                            active ? "bg-surface-sidebar text-accent-gold" : "bg-accent-rust text-white"
+                          }`}>
+                            {item.badge}
+                          </span>
+                        )}
+                        {active && !item.badge && <ChevronRight className="ml-auto h-4 w-4" aria-hidden="true" />}
                       </button>
                     );
                   })}
@@ -187,34 +195,44 @@ export function RoleShell({
               </div>
             </div>
           </div>
-          <nav id="mobile-role-navigation" className={`${isMobileNavOpen ? "block" : "hidden"} max-h-[65dvh] overflow-y-auto overscroll-contain border-t border-border-default bg-surface-sunken px-4 py-3 lg:hidden`} aria-label="Mobile navigation">
-            <div className="mx-auto grid max-w-[1600px] gap-4 sm:grid-cols-2">
-              {Object.entries(groupedItems).map(([group, items]) => (
-                <div key={group}>
-                  <p className="mb-2 px-1 text-[0.62rem] font-bold uppercase tracking-[0.2em] text-brand-rust">{group}</p>
-                  <div className="grid gap-1">
-                    {items.map((item) => {
-                      const active = activeSection === item.id;
-                      return (
-                        <button key={item.id} type="button" onClick={() => handleSectionChange(item.id)} aria-current={active ? "page" : undefined} className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${active ? "bg-surface-sidebar text-text-on-sidebar" : "text-text-secondary hover:bg-brand-sand/30"}`}>
-                          <item.icon className={`h-4 w-4 shrink-0 ${active ? "text-accent-gold" : "text-brand-rust"}`} aria-hidden="true" />
-                          <span className="min-w-0"><span className="block text-sm font-bold">{item.label}</span><span className={`block text-xs ${active ? "text-text-on-dark-muted" : "text-text-secondary"}`}>{item.description}</span></span>
-                        </button>
-                      );
-                    })}
+          <div className={`${isMobileNavOpen ? "block" : "hidden"} relative border-t border-border-default bg-surface-sunken lg:hidden`}>
+            <nav id="mobile-role-navigation" className="max-h-[65dvh] overflow-y-auto overscroll-contain px-4 py-3" aria-label="Mobile navigation">
+              <div className="mx-auto grid max-w-[1600px] gap-4 sm:grid-cols-2">
+                {Object.entries(groupedItems).map(([group, items]) => (
+                  <div key={group}>
+                    <p className="mb-2 px-1 text-[0.62rem] font-bold uppercase tracking-[0.2em] text-brand-rust">{group}</p>
+                    <div className="grid gap-1">
+                      {items.map((item) => {
+                        const active = activeSection === item.id;
+                        return (
+                          <button key={item.id} type="button" onClick={() => handleSectionChange(item.id)} aria-current={active ? "page" : undefined} className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${active ? "bg-surface-sidebar text-text-on-sidebar" : "text-text-secondary hover:bg-brand-sand/30"}`}>
+                            <item.icon className={`h-4 w-4 shrink-0 ${active ? "text-accent-gold" : "text-brand-rust"}`} aria-hidden="true" />
+                            <span className="min-w-0 flex-1"><span className="block text-sm font-bold">{item.label}</span><span className={`block text-xs ${active ? "text-text-on-dark-muted" : "text-text-secondary"}`}>{item.description}</span></span>
+                            {item.badge !== undefined && item.badge !== 0 && (
+                              <span className={`flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[0.65rem] font-bold ${
+                                active ? "bg-accent-gold text-surface-sidebar" : "bg-accent-rust text-white"
+                              }`}>
+                                {item.badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-            <div className="mx-auto mt-4 max-w-[1600px] border-t border-border-default pt-3">
-              <p className="break-words px-3 text-sm font-semibold">{user.name}</p>
-              <p className="break-all px-3 text-xs text-text-secondary">{user.email}</p>
-              <button type="button" onClick={onLogout} className="mt-2 flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-sm font-semibold hover:bg-brand-sand/30">
-                <LogOut className="h-4 w-4" aria-hidden="true" />
-                Sign out
-              </button>
-            </div>
-          </nav>
+                ))}
+              </div>
+              <div className="mx-auto mt-4 max-w-[1600px] border-t border-border-default pt-3">
+                <p className="break-words px-3 text-sm font-semibold">{user.name}</p>
+                <p className="break-all px-3 text-xs text-text-secondary">{user.email}</p>
+                <button type="button" onClick={onLogout} className="mt-2 flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-sm font-semibold hover:bg-brand-sand/30">
+                  <LogOut className="h-4 w-4" aria-hidden="true" />
+                  Sign out
+                </button>
+              </div>
+            </nav>
+            <div className="pointer-events-none sticky bottom-0 h-4 bg-gradient-to-t from-surface-sunken to-transparent" aria-hidden="true" />
+          </div>
         </header>
 
         <main id="role-main" tabIndex={-1} className="mx-auto min-h-[calc(100vh-86px)] max-w-[1600px] px-4 py-6 sm:px-6 lg:px-10 lg:py-9">
@@ -225,21 +243,67 @@ export function RoleShell({
   );
 }
 
-export function MetricTile({ label, value, detail, accent = "gold" }: { label: string; value: string; detail?: string; accent?: "gold" | "sage" | "rust" | "ink" }) {
+export function MetricTile({
+  label,
+  value,
+  detail,
+  accent = "gold",
+  trend,
+  sparkline,
+}: {
+  label: string;
+  value: string;
+  detail?: string;
+  accent?: "gold" | "sage" | "rust" | "ink";
+  trend?: { value: string; positive?: boolean };
+  sparkline?: number[];
+}) {
   const accents = {
-    gold: "bg-accent-gold/15 text-accent-rust/90",
-    sage: "bg-accent-sage/15 text-accent-sage",
-    rust: "bg-accent-rust/15 text-accent-rust",
-    ink: "bg-surface-sunken text-text-primary/80",
+    gold: "bg-accent-gold/20 text-accent-rust/90 border-accent-gold/30",
+    sage: "bg-accent-sage/20 text-accent-sage border-accent-sage/30",
+    rust: "bg-accent-rust/20 text-accent-rust border-accent-rust/30",
+    ink: "bg-surface-sunken text-text-primary/80 border-border-default",
+  };
+  const barColors = {
+    gold: "bg-accent-gold",
+    sage: "bg-accent-sage",
+    rust: "bg-accent-rust",
+    ink: "bg-surface-sidebar",
   };
   return (
-    <div className="min-w-0 rounded-xl border border-border-default bg-surface-raised p-5">
+    <div className="group relative min-w-0 rounded-xl border border-border-default bg-surface-raised p-5 shadow-[0_4px_20px_rgb(33_29_25/3%)] transition-all hover:border-border-default/80 hover:shadow-[0_8px_30px_rgb(33_29_25/6%)]">
       <div className="flex items-start justify-between gap-3">
         <p className="text-sm font-medium text-text-secondary">{label}</p>
         <span className={`h-2 w-2 shrink-0 rounded-full ${accents[accent]}`} aria-hidden="true" />
       </div>
-      <p className="mt-4 break-words font-semibold tabular-nums text-3xl tracking-[-0.03em] text-text-primary sm:text-4xl">{value}</p>
-      {detail && <p className="mt-2 text-sm text-text-secondary">{detail}</p>}
+      <div className="mt-4 flex items-end justify-between gap-2">
+        <p className="break-words font-semibold tabular-nums text-3xl tracking-[-0.03em] text-text-primary sm:text-4xl">{value}</p>
+        {sparkline && sparkline.length > 0 && (
+          <div className="flex items-end gap-1 h-7 pb-0.5" aria-hidden="true">
+            {sparkline.map((v, i) => {
+              const max = Math.max(...sparkline, 1);
+              const heightPct = Math.max(15, Math.round((v / max) * 100));
+              return (
+                <span
+                  key={i}
+                  className={`w-1 rounded-sm opacity-60 transition-all group-hover:opacity-100 ${barColors[accent]}`}
+                  style={{ height: `${heightPct}%` }}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
+      {(detail || trend) && (
+        <div className="mt-2 flex items-center justify-between gap-2 text-sm text-text-secondary">
+          {detail && <span>{detail}</span>}
+          {trend && (
+            <span className={`inline-flex items-center text-xs font-semibold ${trend.positive ? "text-accent-sage" : "text-accent-rust"}`}>
+              {trend.positive ? "↑" : "↓"} {trend.value}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -259,7 +323,7 @@ export function SectionTitle({ eyebrow, title, description, action }: { eyebrow?
     <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
       <div>
         {eyebrow && <p className="mb-2 text-[0.65rem] font-bold uppercase tracking-[0.2em] text-brand-rust">{eyebrow}</p>}
-        <h2 className="font-semibold text-2xl tracking-[-0.04em] text-text-primary sm:text-3xl">{title}</h2>
+        <h2 className="font-display font-semibold text-xl tracking-[-0.03em] text-text-primary sm:text-2xl">{title}</h2>
         {description && <p className="mt-1 max-w-2xl text-sm leading-6 text-text-secondary">{description}</p>}
       </div>
       {action}
@@ -267,6 +331,22 @@ export function SectionTitle({ eyebrow, title, description, action }: { eyebrow?
   );
 }
 
-export function Surface({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <section className={`min-w-0 rounded-xl border border-border-default bg-surface-raised ${className}`}>{children}</section>;
+export type SurfaceVariant = "default" | "muted" | "hero" | "outlined";
+
+export function Surface({
+  variant = "default",
+  children,
+  className = "",
+}: {
+  variant?: SurfaceVariant;
+  children: ReactNode;
+  className?: string;
+}) {
+  const styles: Record<SurfaceVariant, string> = {
+    default: "rounded-xl border border-border-default bg-surface-raised shadow-[0_4px_20px_rgb(33_29_25/3%)]",
+    muted: "rounded-xl border border-border-default/70 bg-surface-sunken",
+    hero: "rounded-2xl bg-surface-hero text-text-on-dark shadow-[0_25px_60px_rgb(36_29_24/18%)]",
+    outlined: "rounded-xl border border-dashed border-border-default/80 bg-surface-sunken/60",
+  };
+  return <section className={`min-w-0 ${styles[variant]} ${className}`}>{children}</section>;
 }

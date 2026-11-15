@@ -674,20 +674,20 @@ input, textarea, select {
 }
 
 .fullcalendar-supremo-compact .fc-daygrid-day-frame {
-  min-height: 28px;
+  min-height: 42px;
   padding: 0.125rem;
   position: relative;
 }
 
 @media (min-width: 640px) {
   .fullcalendar-supremo-compact .fc-daygrid-day-frame {
-    min-height: 32px;
+    min-height: 46px;
   }
 }
 
 @media (min-width: 1024px) {
   .fullcalendar-supremo-compact .fc-daygrid-day-frame {
-    min-height: 35px;
+    min-height: 48px;
   }
 }
 
@@ -780,14 +780,14 @@ input, textarea, select {
 
 @media (min-width: 640px) {
   .fullcalendar-supremo-compact .fc-daygrid-day-frame {
-    min-height: 38px;
+    min-height: 46px;
     padding: 0.1875rem;
   }
 }
 
 @media (min-width: 1024px) {
   .fullcalendar-supremo-compact .fc-daygrid-day-frame {
-    min-height: 40px;
+    min-height: 48px;
     padding: 0.25rem;
   }
 }
