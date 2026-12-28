@@ -30,6 +30,8 @@ import API from "../../services/api.service";
 import type { User as UserType, Appointment } from "../../types/domain";
 import { toast } from "sonner";
 import { isActiveAppointmentStatus } from "../../utils/appointmentRules";
+import { useManilaAppointmentClock } from "../../hooks/useManilaAppointmentClock";
+import { isFutureManilaSlot, isWithinManilaBookingDateRange, manilaBookingDateBounds } from "../../utils/bookingSlotWindow";
 
 interface BarberAvailability {
   dayOfWeek: number; // 0 = Sunday, 6 = Saturday
@@ -46,17 +48,17 @@ interface TimeSlot {
   time: string;
   hour: number;
   minute: number;
-  status: "available" | "limited" | "booked" | "closed";
+  status: "available" | "limited" | "booked" | "closed" | "elapsed";
   barbersAvailable: number;
   totalBarbers: number;
 }
 
 export function RealTimeSlotAvailability() {
-  const [selectedDate, setSelectedDate] = useState<Date | undefined>(new Date());
+  const appointmentClock = useManilaAppointmentClock();
+  const [selectedDate, setSelectedDate] = useState<Date | undefined>(() => manilaBookingDateBounds(new Date())?.today);
   const [selectedBarber, setSelectedBarber] = useState<string>("any");
   const [barbers, setBarbers] = useState<BarberData[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [timeSlots, setTimeSlots] = useState<TimeSlot[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isFetchingAppointments, setIsFetchingAppointments] = useState(false);
@@ -238,6 +240,12 @@ export function RealTimeSlotAvailability() {
     const dayOfWeek = selectedDate.getDay();
 
     return baseSlots.map(slot => {
+      if (!isWithinManilaBookingDateRange(selectedDate, new Date(appointmentClock)) || dayOfWeek === 0) {
+        return { ...slot, status: "closed" as const, barbersAvailable: 0, totalBarbers: 0 };
+      }
+      if (!isFutureManilaSlot(selectedDate, slot.time, new Date(appointmentClock))) {
+        return { ...slot, status: "elapsed" as const, barbersAvailable: 0, totalBarbers: 0 };
+      }
       const slotMinutes = slot.hour * 60 + slot.minute;
 
       // Determine which barbers are working at this time
@@ -293,7 +301,7 @@ export function RealTimeSlotAvailability() {
 
       const barbersAvailable = Math.max(0, totalBarbers - overlappingAppointments);
 
-      let status: "available" | "limited" | "booked" | "closed";
+      let status: "available" | "limited" | "booked" | "closed" | "elapsed";
       if (barbersAvailable === 0) {
         status = "booked";
       } else if (barbersAvailable === 1) {
@@ -372,10 +380,8 @@ export function RealTimeSlotAvailability() {
 
 
 
-  // Update time slots whenever the dependencies change
-  useEffect(() => {
-    setTimeSlots(calculateSlotAvailability());
-  }, [appointments, barbers, selectedDate, selectedBarber]);
+  // Derive on the same render as the clock; no stale enabled slot state.
+  const timeSlots = calculateSlotAvailability();
 
   // Manual refresh function
   const handleRefresh = async () => {
@@ -391,6 +397,7 @@ export function RealTimeSlotAvailability() {
   // Handle date selection with double-click prevention
   const handleDateSelect = (date: Date | undefined) => {
     const now = Date.now();
+    if (date && !isWithinManilaBookingDateRange(date, new Date(now))) return;
 
     // Prevent double-click (ignore clicks within 300ms)
     if (now - lastClickTime < 300) {
@@ -419,6 +426,7 @@ export function RealTimeSlotAvailability() {
       case "booked":
         return "bg-gray-50 text-gray-400 border-gray-200 cursor-not-allowed opacity-60";
       case "closed":
+      case "elapsed":
         return "bg-red-50 text-red-400 border-red-200 cursor-not-allowed opacity-50";
       default:
         return "bg-gray-100 text-gray-500 border-gray-300";
@@ -434,6 +442,7 @@ export function RealTimeSlotAvailability() {
       case "booked":
         return "○";
       case "closed":
+      case "elapsed":
         return "✕";
       default:
         return "○";
@@ -514,15 +523,7 @@ export function RealTimeSlotAvailability() {
                   onSelect={handleDateSelect}
                   className="rounded-md border border-[#E8DCC8] bg-white scale-110 p-4"
                   disabled={(date) => {
-                    const today = new Date();
-                    today.setHours(0, 0, 0, 0);
-
-                    // Calculate 30 days from today
-                    const maxDate = new Date(today);
-                    maxDate.setDate(maxDate.getDate() + 30);
-
-                    // Disable dates before today OR after 30 days
-                    return date < today || date > maxDate;
+                    return !isWithinManilaBookingDateRange(date, new Date(appointmentClock));
                   }}
                 />
               </div>
@@ -737,7 +738,7 @@ export function RealTimeSlotAvailability() {
                           <Button
                             key={index}
                             variant="outline"
-                            disabled={slot.status === "booked" || slot.status === "closed"}
+                            disabled={slot.status === "booked" || slot.status === "closed" || slot.status === "elapsed"}
                             className={`h-auto py-4 px-3 flex flex-col items-center gap-2 border-2 transition-all ${selectedBarber !== "any" && (slot.status === "available" || slot.status === "limited")
                               ? "bg-green-50 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-400"
                               : getSlotColor(slot.status)
@@ -763,7 +764,7 @@ export function RealTimeSlotAvailability() {
                               </span>
                             ) : (
                               <span className="text-xs opacity-60">
-                                Closed
+                                {slot.status === "elapsed" ? "Elapsed" : "Closed"}
                               </span>
                             )}
                           </Button>
@@ -787,7 +788,7 @@ export function RealTimeSlotAvailability() {
                           <Button
                             key={index}
                             variant="outline"
-                            disabled={slot.status === "booked" || slot.status === "closed"}
+                            disabled={slot.status === "booked" || slot.status === "closed" || slot.status === "elapsed"}
                             className={`h-auto py-4 px-3 flex flex-col items-center gap-2 border-2 transition-all ${selectedBarber !== "any" && (slot.status === "available" || slot.status === "limited")
                               ? "bg-green-50 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-400"
                               : getSlotColor(slot.status)
@@ -813,7 +814,7 @@ export function RealTimeSlotAvailability() {
                               </span>
                             ) : (
                               <span className="text-xs opacity-60">
-                                Closed
+                                {slot.status === "elapsed" ? "Elapsed" : "Closed"}
                               </span>
                             )}
                           </Button>
@@ -837,7 +838,7 @@ export function RealTimeSlotAvailability() {
                           <Button
                             key={index}
                             variant="outline"
-                            disabled={slot.status === "booked" || slot.status === "closed"}
+                            disabled={slot.status === "booked" || slot.status === "closed" || slot.status === "elapsed"}
                             className={`h-auto py-4 px-3 flex flex-col items-center gap-2 border-2 transition-all ${selectedBarber !== "any" && (slot.status === "available" || slot.status === "limited")
                               ? "bg-green-50 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-400"
                               : getSlotColor(slot.status)
@@ -863,7 +864,7 @@ export function RealTimeSlotAvailability() {
                               </span>
                             ) : (
                               <span className="text-xs opacity-60">
-                                Closed
+                                {slot.status === "elapsed" ? "Elapsed" : "Closed"}
                               </span>
                             )}
                           </Button>

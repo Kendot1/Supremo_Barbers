@@ -43,6 +43,8 @@ import {
 import { FaPesoSign } from "react-icons/fa6";
 import { toast } from "sonner";
 import { daysUntilAppointment, hasMinimumNotice, isActiveAppointmentStatus } from "../../utils/appointmentRules";
+import { useManilaAppointmentClock } from "../../hooks/useManilaAppointmentClock";
+import { bookingStartError, isWithinManilaBookingDateRange, manilaBookingDateBounds } from "../../utils/bookingSlotWindow";
 
 // Utility function to parse date string without timezone issues
 const parseLocalDate = (dateString: string): Date => {
@@ -67,14 +69,21 @@ export function CustomerBookingManagement({
   onSetPreSelectedService,
   highlightedAppointmentId
 }: CustomerBookingManagementProps) {
+  const appointmentClock = useManilaAppointmentClock();
   const [isRescheduleDialogOpen, setIsRescheduleDialogOpen] = useState(false);
   const [isCancelDialogOpen, setIsCancelDialogOpen] = useState(false);
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false);
   const [isRebookDialogOpen, setIsRebookDialogOpen] = useState(false);
   const [isReviewDialogOpen, setIsReviewDialogOpen] = useState(false);
   const [selectedBooking, setSelectedBooking] = useState<Appointment | null>(null);
-  const [newDate, setNewDate] = useState<Date | undefined>(new Date());
+  const [newDate, setNewDate] = useState<Date | undefined>(() => manilaBookingDateBounds(new Date())?.today);
   const [newTime, setNewTime] = useState<string>("");
+  const rescheduleStartUnavailable = bookingStartError(newDate, newTime, new Date(appointmentClock)) !== null;
+  const selectNewTime = (time: string) => {
+    const error = bookingStartError(newDate, time, new Date());
+    if (error) { toast.error(error); return; }
+    setNewTime(time);
+  };
   const [isLoading, setIsLoading] = useState(true);
   const [reviewRating, setReviewRating] = useState(0);
   const [reviewComment, setReviewComment] = useState("");
@@ -258,11 +267,8 @@ export function CustomerBookingManagement({
       return;
     }
 
-    // Check if selected date is Sunday
-    if (newDate.getDay() === 0) {
-      toast.error("Sorry, we're closed on Sundays!");
-      return;
-    }
+    const error = bookingStartError(newDate, newTime, new Date());
+    if (error) { toast.error(error); return; }
 
     const formattedDate = `${newDate.getFullYear()}-${String(newDate.getMonth() + 1).padStart(2, '0')}-${String(newDate.getDate()).padStart(2, '0')}`;
 
@@ -481,7 +487,7 @@ export function CustomerBookingManagement({
     } else {
       // Fallback: Open rebook dialog if callbacks not available
       setSelectedBooking(booking);
-      setNewDate(new Date());
+      setNewDate(manilaBookingDateBounds(new Date())?.today);
       setNewTime('');
       setIsRebookDialogOpen(true);
     }
@@ -493,11 +499,8 @@ export function CustomerBookingManagement({
       return;
     }
 
-    // Check if selected date is Sunday
-    if (newDate.getDay() === 0) {
-      toast.error("Sorry, we're closed on Sundays!");
-      return;
-    }
+    const error = bookingStartError(newDate, newTime, new Date());
+    if (error) { toast.error(error); return; }
 
     const formattedDate = `${newDate.getFullYear()}-${String(newDate.getMonth() + 1).padStart(2, '0')}-${String(newDate.getDate()).padStart(2, '0')}`;
 
@@ -934,20 +937,14 @@ export function CustomerBookingManagement({
                   <CalendarPicker
                     mode="single"
                     selected={newDate}
-                    onSelect={setNewDate}
+                    onSelect={(date) => { setNewDate(date); setNewTime(""); }}
                     className="rounded-md border border-[#E8DCC8]"
                     disabled={(date) => {
-                      const today = new Date();
-                      today.setHours(0, 0, 0, 0);
-                      const maxDate = new Date();
-                      maxDate.setDate(maxDate.getDate() + 30);
-                      maxDate.setHours(23, 59, 59, 999);
-                      // Disable Sundays (0 = Sunday) and dates outside range
-                      return date.getDay() === 0 || date < today || date > maxDate;
+                      return date.getDay() === 0 || !isWithinManilaBookingDateRange(date, new Date(appointmentClock));
                     }}
                   />
                   <p className="text-xs text-[#87765E] mt-2">
-                    Available dates: Today - {new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                    Available dates: Today - {manilaBookingDateBounds(new Date(appointmentClock))?.last.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) || 'Date unavailable'}
                   </p>
                   <p className="text-xs text-red-600 mt-1">
                     ⚠️ We're closed on Sundays
@@ -956,29 +953,29 @@ export function CustomerBookingManagement({
                 <div className="space-y-3">
                   <div>
                     <label className="text-sm text-[#5C4A3A] mb-2 block">Select New Time</label>
-                    <Select value={newTime} onValueChange={setNewTime}>
+                    <Select value={newTime} onValueChange={selectNewTime}>
                       <SelectTrigger>
                         <SelectValue placeholder="Select time" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="9:00 AM">9:00 AM</SelectItem>
-                        <SelectItem value="9:30 AM">9:30 AM</SelectItem>
-                        <SelectItem value="10:00 AM">10:00 AM</SelectItem>
-                        <SelectItem value="10:30 AM">10:30 AM</SelectItem>
-                        <SelectItem value="11:00 AM">11:00 AM</SelectItem>
-                        <SelectItem value="11:30 AM">11:30 AM</SelectItem>
-                        <SelectItem value="12:00 PM">12:00 PM</SelectItem>
-                        <SelectItem value="12:30 PM">12:30 PM</SelectItem>
-                        <SelectItem value="1:00 PM">1:00 PM</SelectItem>
-                        <SelectItem value="1:30 PM">1:30 PM</SelectItem>
-                        <SelectItem value="2:00 PM">2:00 PM</SelectItem>
-                        <SelectItem value="2:30 PM">2:30 PM</SelectItem>
-                        <SelectItem value="3:00 PM">3:00 PM</SelectItem>
-                        <SelectItem value="3:30 PM">3:30 PM</SelectItem>
-                        <SelectItem value="4:00 PM">4:00 PM</SelectItem>
-                        <SelectItem value="4:30 PM">4:30 PM</SelectItem>
-                        <SelectItem value="5:00 PM">5:00 PM</SelectItem>
-                        <SelectItem value="5:30 PM">5:30 PM</SelectItem>
+                        <SelectItem value="9:00 AM" disabled={bookingStartError(newDate, "9:00 AM", new Date(appointmentClock)) !== null}>9:00 AM</SelectItem>
+                        <SelectItem value="9:30 AM" disabled={bookingStartError(newDate, "9:30 AM", new Date(appointmentClock)) !== null}>9:30 AM</SelectItem>
+                        <SelectItem value="10:00 AM" disabled={bookingStartError(newDate, "10:00 AM", new Date(appointmentClock)) !== null}>10:00 AM</SelectItem>
+                        <SelectItem value="10:30 AM" disabled={bookingStartError(newDate, "10:30 AM", new Date(appointmentClock)) !== null}>10:30 AM</SelectItem>
+                        <SelectItem value="11:00 AM" disabled={bookingStartError(newDate, "11:00 AM", new Date(appointmentClock)) !== null}>11:00 AM</SelectItem>
+                        <SelectItem value="11:30 AM" disabled={bookingStartError(newDate, "11:30 AM", new Date(appointmentClock)) !== null}>11:30 AM</SelectItem>
+                        <SelectItem value="12:00 PM" disabled={bookingStartError(newDate, "12:00 PM", new Date(appointmentClock)) !== null}>12:00 PM</SelectItem>
+                        <SelectItem value="12:30 PM" disabled={bookingStartError(newDate, "12:30 PM", new Date(appointmentClock)) !== null}>12:30 PM</SelectItem>
+                        <SelectItem value="1:00 PM" disabled={bookingStartError(newDate, "1:00 PM", new Date(appointmentClock)) !== null}>1:00 PM</SelectItem>
+                        <SelectItem value="1:30 PM" disabled={bookingStartError(newDate, "1:30 PM", new Date(appointmentClock)) !== null}>1:30 PM</SelectItem>
+                        <SelectItem value="2:00 PM" disabled={bookingStartError(newDate, "2:00 PM", new Date(appointmentClock)) !== null}>2:00 PM</SelectItem>
+                        <SelectItem value="2:30 PM" disabled={bookingStartError(newDate, "2:30 PM", new Date(appointmentClock)) !== null}>2:30 PM</SelectItem>
+                        <SelectItem value="3:00 PM" disabled={bookingStartError(newDate, "3:00 PM", new Date(appointmentClock)) !== null}>3:00 PM</SelectItem>
+                        <SelectItem value="3:30 PM" disabled={bookingStartError(newDate, "3:30 PM", new Date(appointmentClock)) !== null}>3:30 PM</SelectItem>
+                        <SelectItem value="4:00 PM" disabled={bookingStartError(newDate, "4:00 PM", new Date(appointmentClock)) !== null}>4:00 PM</SelectItem>
+                        <SelectItem value="4:30 PM" disabled={bookingStartError(newDate, "4:30 PM", new Date(appointmentClock)) !== null}>4:30 PM</SelectItem>
+                        <SelectItem value="5:00 PM" disabled={bookingStartError(newDate, "5:00 PM", new Date(appointmentClock)) !== null}>5:00 PM</SelectItem>
+                        <SelectItem value="5:30 PM" disabled={bookingStartError(newDate, "5:30 PM", new Date(appointmentClock)) !== null}>5:30 PM</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -1014,7 +1011,7 @@ export function CustomerBookingManagement({
             <Button
               className="bg-[#DB9D47] hover:bg-[#C88A35] text-white"
               onClick={handleConfirmReschedule}
-              disabled={!newDate || !newTime}
+              disabled={rescheduleStartUnavailable}
             >
               Confirm Reschedule
             </Button>
@@ -1187,20 +1184,14 @@ export function CustomerBookingManagement({
                   <CalendarPicker
                     mode="single"
                     selected={newDate}
-                    onSelect={setNewDate}
+                    onSelect={(date) => { setNewDate(date); setNewTime(""); }}
                     className="rounded-md border border-[#E8DCC8]"
                     disabled={(date) => {
-                      const today = new Date();
-                      today.setHours(0, 0, 0, 0);
-                      const maxDate = new Date();
-                      maxDate.setDate(maxDate.getDate() + 30);
-                      maxDate.setHours(23, 59, 59, 999);
-                      // Disable Sundays (0 = Sunday) and dates outside range
-                      return date.getDay() === 0 || date < today || date > maxDate;
+                      return date.getDay() === 0 || !isWithinManilaBookingDateRange(date, new Date(appointmentClock));
                     }}
                   />
                   <p className="text-xs text-[#87765E] mt-2">
-                    Available dates: Today - {new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                    Available dates: Today - {manilaBookingDateBounds(new Date(appointmentClock))?.last.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) || 'Date unavailable'}
                   </p>
                   <p className="text-xs text-red-600 mt-1">
                     ⚠️ We're closed on Sundays
@@ -1209,29 +1200,29 @@ export function CustomerBookingManagement({
                 <div className="space-y-3">
                   <div>
                     <label className="text-sm text-[#5C4A3A] mb-2 block">Select Time</label>
-                    <Select value={newTime} onValueChange={setNewTime}>
+                    <Select value={newTime} onValueChange={selectNewTime}>
                       <SelectTrigger>
                         <SelectValue placeholder="Select time" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="9:00 AM">9:00 AM</SelectItem>
-                        <SelectItem value="9:30 AM">9:30 AM</SelectItem>
-                        <SelectItem value="10:00 AM">10:00 AM</SelectItem>
-                        <SelectItem value="10:30 AM">10:30 AM</SelectItem>
-                        <SelectItem value="11:00 AM">11:00 AM</SelectItem>
-                        <SelectItem value="11:30 AM">11:30 AM</SelectItem>
-                        <SelectItem value="12:00 PM">12:00 PM</SelectItem>
-                        <SelectItem value="12:30 PM">12:30 PM</SelectItem>
-                        <SelectItem value="1:00 PM">1:00 PM</SelectItem>
-                        <SelectItem value="1:30 PM">1:30 PM</SelectItem>
-                        <SelectItem value="2:00 PM">2:00 PM</SelectItem>
-                        <SelectItem value="2:30 PM">2:30 PM</SelectItem>
-                        <SelectItem value="3:00 PM">3:00 PM</SelectItem>
-                        <SelectItem value="3:30 PM">3:30 PM</SelectItem>
-                        <SelectItem value="4:00 PM">4:00 PM</SelectItem>
-                        <SelectItem value="4:30 PM">4:30 PM</SelectItem>
-                        <SelectItem value="5:00 PM">5:00 PM</SelectItem>
-                        <SelectItem value="5:30 PM">5:30 PM</SelectItem>
+                        <SelectItem value="9:00 AM" disabled={bookingStartError(newDate, "9:00 AM", new Date(appointmentClock)) !== null}>9:00 AM</SelectItem>
+                        <SelectItem value="9:30 AM" disabled={bookingStartError(newDate, "9:30 AM", new Date(appointmentClock)) !== null}>9:30 AM</SelectItem>
+                        <SelectItem value="10:00 AM" disabled={bookingStartError(newDate, "10:00 AM", new Date(appointmentClock)) !== null}>10:00 AM</SelectItem>
+                        <SelectItem value="10:30 AM" disabled={bookingStartError(newDate, "10:30 AM", new Date(appointmentClock)) !== null}>10:30 AM</SelectItem>
+                        <SelectItem value="11:00 AM" disabled={bookingStartError(newDate, "11:00 AM", new Date(appointmentClock)) !== null}>11:00 AM</SelectItem>
+                        <SelectItem value="11:30 AM" disabled={bookingStartError(newDate, "11:30 AM", new Date(appointmentClock)) !== null}>11:30 AM</SelectItem>
+                        <SelectItem value="12:00 PM" disabled={bookingStartError(newDate, "12:00 PM", new Date(appointmentClock)) !== null}>12:00 PM</SelectItem>
+                        <SelectItem value="12:30 PM" disabled={bookingStartError(newDate, "12:30 PM", new Date(appointmentClock)) !== null}>12:30 PM</SelectItem>
+                        <SelectItem value="1:00 PM" disabled={bookingStartError(newDate, "1:00 PM", new Date(appointmentClock)) !== null}>1:00 PM</SelectItem>
+                        <SelectItem value="1:30 PM" disabled={bookingStartError(newDate, "1:30 PM", new Date(appointmentClock)) !== null}>1:30 PM</SelectItem>
+                        <SelectItem value="2:00 PM" disabled={bookingStartError(newDate, "2:00 PM", new Date(appointmentClock)) !== null}>2:00 PM</SelectItem>
+                        <SelectItem value="2:30 PM" disabled={bookingStartError(newDate, "2:30 PM", new Date(appointmentClock)) !== null}>2:30 PM</SelectItem>
+                        <SelectItem value="3:00 PM" disabled={bookingStartError(newDate, "3:00 PM", new Date(appointmentClock)) !== null}>3:00 PM</SelectItem>
+                        <SelectItem value="3:30 PM" disabled={bookingStartError(newDate, "3:30 PM", new Date(appointmentClock)) !== null}>3:30 PM</SelectItem>
+                        <SelectItem value="4:00 PM" disabled={bookingStartError(newDate, "4:00 PM", new Date(appointmentClock)) !== null}>4:00 PM</SelectItem>
+                        <SelectItem value="4:30 PM" disabled={bookingStartError(newDate, "4:30 PM", new Date(appointmentClock)) !== null}>4:30 PM</SelectItem>
+                        <SelectItem value="5:00 PM" disabled={bookingStartError(newDate, "5:00 PM", new Date(appointmentClock)) !== null}>5:00 PM</SelectItem>
+                        <SelectItem value="5:30 PM" disabled={bookingStartError(newDate, "5:30 PM", new Date(appointmentClock)) !== null}>5:30 PM</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -1267,7 +1258,7 @@ export function CustomerBookingManagement({
             <Button
               className="bg-[#DB9D47] hover:bg-[#C88A35] text-white"
               onClick={handleConfirmRebook}
-              disabled={!newDate || !newTime}
+              disabled={rescheduleStartUnavailable}
             >
               Confirm Rebook
             </Button>

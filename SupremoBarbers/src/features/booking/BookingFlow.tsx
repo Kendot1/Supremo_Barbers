@@ -51,7 +51,9 @@ import { toast } from "sonner";
 import { cn } from "../../components/ui/utils";
 import type { User as UserType, Appointment } from "../../types/domain";
 import { ScrollArea } from "../../components/ui/scroll-area";
-import { isActiveAppointmentStatus, isAppointmentTimeAvailable } from "../../utils/appointmentRules";
+import { isActiveAppointmentStatus, parseDateOnly } from "../../utils/appointmentRules";
+import { useManilaAppointmentClock } from "../../hooks/useManilaAppointmentClock";
+import { bookingCivilDate, bookingStartError, findNextManilaBookingSlot, isFutureManilaSlot, isWithinManilaBookingDateRange } from "../../utils/bookingSlotWindow";
 
 interface BookingFlowProps {
   user: UserType;
@@ -209,6 +211,23 @@ const timeSlots = [
   "05:30 PM",
 ];
 
+type MountedPaymentAttempt = {
+  attemptId: string;
+  dateKey: string | null;
+  time: string;
+  barberId: string;
+  barberName: string;
+  services: ReadonlyArray<Readonly<{ id: string; name: string; price: number; duration: number }>>;
+  total: number;
+  downPayment: number;
+  selectionKey: string;
+};
+
+type MountedPaymentRecovery = Readonly<{
+  attempt: MountedPaymentAttempt;
+  bookingWritesStarted: boolean;
+}>;
+
 export function BookingFlow({
   user,
   appointments,
@@ -222,6 +241,7 @@ export function BookingFlow({
   onClearPreSelectedSlot,
 }: BookingFlowProps) {
   const calendarRef = useRef<any>(null);
+  const appointmentClock = useManilaAppointmentClock();
   const [step, setStep] = useState(1);
   const [selectedService, setSelectedService] =
     useState<Service | null>(null);
@@ -236,6 +256,15 @@ export function BookingFlow({
   const [showConfirmDialog, setShowConfirmDialog] =
     useState(false);
   const [showQRPayment, setShowQRPayment] = useState(false);
+  // These refs synchronously bind the mounted flow to the exact first exposed QR.
+  // No local identifier implies a provider receipt or durable payment record.
+  const paymentAttemptRef = useRef<MountedPaymentAttempt | null>(null);
+  const paymentRecoveryRef = useRef<MountedPaymentRecovery | null>(null);
+  const attemptSequenceRef = useRef(0);
+  const bookingWritesStartedRef = useRef(false);
+  const bookingSubmissionActiveRef = useRef(false);
+  const [paymentRecovery, setPaymentRecovery] = useState<MountedPaymentRecovery | null>(null);
+  const [staleSelectionNotice, setStaleSelectionNotice] = useState<string | null>(null);
   const [uploadedProof, setUploadedProof] = useState<
     string | null
   >(null);
@@ -315,6 +344,8 @@ export function BookingFlow({
         (s) => s.id === preSelectedServiceId,
       );
       if (serviceToSelect) {
+        if (paymentRecoveryRef.current || bookingSubmissionActiveRef.current) return;
+        if (paymentAttemptRef.current) { enterPaymentRecovery(); return; }
         setSelectedService(serviceToSelect);
         // Add to selectedServices array so it shows as selected in the UI
         setSelectedServices([serviceToSelect]);
@@ -345,6 +376,8 @@ export function BookingFlow({
         preSelectedServiceIds.includes(String(s.id))
       );
       if (servicesToSelect.length > 0) {
+        if (paymentRecoveryRef.current || bookingSubmissionActiveRef.current) return;
+        if (paymentAttemptRef.current) { enterPaymentRecovery(); return; }
         setSelectedServices(servicesToSelect);
         // Also set the first one as the main selected service for compatibility
         setSelectedService(servicesToSelect[0]);
@@ -363,8 +396,20 @@ export function BookingFlow({
 
   // Auto-select date and time when slot is pre-selected from dashboard
   useEffect(() => {
-    if (preSelectedSlot && barbers.length > 0) {
-      // Set the date and time
+    if (preSelectedSlot && barbers.length > 0 && !paymentRecoveryRef.current && !bookingSubmissionActiveRef.current) {
+      if (paymentAttemptRef.current) {
+        enterPaymentRecovery();
+        if (onClearPreSelectedSlot) onClearPreSelectedSlot();
+        return;
+      }
+      // Reject an elapsed dashboard suggestion at the actual handoff time.
+      const error = bookingStartError(preSelectedSlot.date, preSelectedSlot.time, new Date());
+      if (error) {
+        toast.error(error);
+        setSelectedTime("");
+        if (onClearPreSelectedSlot) onClearPreSelectedSlot();
+        return;
+      }
       setSelectedDate(preSelectedSlot.date);
       setSelectedTime(preSelectedSlot.time);
 
@@ -456,10 +501,10 @@ export function BookingFlow({
   // Check if a time slot is available considering service duration and overlaps
   const isTimeDisabled = (time: string): boolean => {
     if (!selectedBarber || !selectedDate || !selectedService)
-      return false;
+      return true;
 
     const dateString = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, "0")}-${String(selectedDate.getDate()).padStart(2, "0")}`;
-    if (!isAppointmentTimeAvailable(dateString, time, "Asia/Manila")) return true;
+    if (bookingStartError(selectedDate, time, new Date(appointmentClock))) return true;
     const newBookingStart = timeToMinutes(time);
     const newBookingEnd =
       newBookingStart + selectedService.duration;
@@ -492,95 +537,27 @@ export function BookingFlow({
   const areAllSlotsBooked = useMemo(() => {
     if (!selectedDate || !selectedBarber || !selectedService) return false;
     return timeSlots.every((time) => isTimeDisabled(time));
-  }, [selectedDate, selectedBarber, selectedService, allRelevantAppointments]);
+  }, [selectedDate, selectedBarber, selectedService, allRelevantAppointments, appointmentClock]);
 
-  // Find the next available date with open slots
+  // Only suggest a future Manila slot using the existing overlap rules.
   const getNextAvailableDate = useMemo(() => {
     if (!selectedBarber || !selectedService) return null;
-
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    // Check next 30 days
-    for (let i = 0; i < 30; i++) {
-      const checkDate = new Date(today);
-      checkDate.setDate(today.getDate() + i);
-
-      // Skip Sundays (day 0)
-      if (checkDate.getDay() === 0) continue;
-
-      const dateString = `${checkDate.getFullYear()}-${String(checkDate.getMonth() + 1).padStart(2, "0")}-${String(checkDate.getDate()).padStart(2, "0")}`;
-
-      // Check if any time slot is available on this date
-      const hasAvailableSlot = timeSlots.some((time) => {
-        const bookingStart = timeToMinutes(time);
-        const bookingEnd = bookingStart + selectedService.duration;
-
-        const isBooked = allRelevantAppointments.some((apt) => {
-          const isActiveAppointment = isActiveAppointmentStatus(apt.status);
-
-          if (
-            apt.barber !== selectedBarber.name ||
-            apt.date !== dateString ||
-            !isActiveAppointment
-          ) {
-            return false;
-          }
-
-          const existingStart = timeToMinutes(apt.time);
-          const existingDuration = getServiceDuration(apt.service);
-          const existingEnd = existingStart + existingDuration;
-
-          return (
-            bookingStart < existingEnd &&
-            bookingEnd > existingStart
-          );
-        });
-
-        return !isBooked;
+    return findNextManilaBookingSlot(timeSlots, new Date(appointmentClock), (dateString, time) => {
+      const bookingStart = timeToMinutes(time);
+      const bookingEnd = bookingStart + selectedService.duration;
+      return allRelevantAppointments.some((apt) => {
+        if (apt.barber !== selectedBarber.name || apt.date !== dateString ||
+            !isActiveAppointmentStatus(apt.status)) return false;
+        const existingStart = timeToMinutes(apt.time);
+        const existingEnd = existingStart + getServiceDuration(apt.service);
+        return bookingStart < existingEnd && bookingEnd > existingStart;
       });
-
-      if (hasAvailableSlot) {
-        // Find the first available time slot for this date
-        const firstAvailableTime = timeSlots.find((time) => {
-          const bookingStart = timeToMinutes(time);
-          const bookingEnd = bookingStart + selectedService.duration;
-
-          const isBooked = allRelevantAppointments.some((apt) => {
-            const isActiveAppointment = isActiveAppointmentStatus(apt.status);
-
-            if (
-              apt.barber !== selectedBarber.name ||
-              apt.date !== dateString ||
-              !isActiveAppointment
-            ) {
-              return false;
-            }
-
-            const existingStart = timeToMinutes(apt.time);
-            const existingDuration = getServiceDuration(apt.service);
-            const existingEnd = existingStart + existingDuration;
-
-            return (
-              bookingStart < existingEnd &&
-              bookingEnd > existingStart
-            );
-          });
-
-          return !isBooked;
-        });
-
-        return {
-          date: checkDate,
-          time: firstAvailableTime || timeSlots[0],
-        };
-      }
-    }
-
-    return null;
-  }, [selectedBarber, selectedService, allRelevantAppointments]);
+    });
+  }, [selectedBarber, selectedService, allRelevantAppointments, appointmentClock]);
 
   const handleServiceSelect = useCallback((serviceId: string) => {
+    if (paymentRecoveryRef.current || bookingSubmissionActiveRef.current) return;
+    if (paymentAttemptRef.current) { enterPaymentRecovery(); return; }
     const service = services.find((s) => s.id === serviceId);
     if (!service) return;
 
@@ -607,26 +584,173 @@ export function BookingFlow({
   }, [services]);
 
   const handleBarberSelect = useCallback((barberId: string) => {
+    if (paymentRecoveryRef.current || bookingSubmissionActiveRef.current) return;
+    if (paymentAttemptRef.current) {
+      if (paymentAttemptRef.current.barberId !== String(barberId)) enterPaymentRecovery();
+      return;
+    }
     const barber = barbers.find((b) => b.id === barberId);
     setSelectedBarber(barber || null);
   }, [barbers]);
 
   const handleDateSelect = useCallback((date: Date | undefined) => {
+    if (paymentRecoveryRef.current || bookingSubmissionActiveRef.current) return;
+    if (paymentAttemptRef.current) {
+      if (paymentAttemptRef.current.dateKey !== bookingCivilDate(date)) enterPaymentRecovery();
+      return;
+    }
+    if (date && (!isWithinManilaBookingDateRange(date, new Date()) || date.getDay() === 0)) {
+      toast.error("Please select an available date within the next 30 days");
+      return;
+    }
     setSelectedDate(date);
-    setSelectedTime(""); // Reset time when date changes
+    setSelectedTime("");
   }, []);
 
   const handleTimeSelect = useCallback((time: string) => {
+    if (paymentRecoveryRef.current || bookingSubmissionActiveRef.current) return;
+    if (paymentAttemptRef.current) {
+      if (paymentAttemptRef.current.time !== time) enterPaymentRecovery();
+      return;
+    }
+    const error = bookingStartError(selectedDate, time, new Date());
+    if (error) { toast.error(error); return; }
+    setStaleSelectionNotice(null);
     setSelectedTime(time);
-  }, []);
+  }, [selectedDate]);
+
+  // BEGIN MOUNTED PAYMENT RECOVERY HANDLERS
+  const currentPaymentSelection = () => {
+    const dateKey = bookingCivilDate(selectedDate);
+    const services = selectedServices.map(s => Object.freeze({
+      id: String(s.id), name: s.name, price: s.price, duration: s.duration,
+    }));
+    const barberId = selectedBarber ? String(selectedBarber.id) : "";
+    const barberName = selectedBarber?.name || "";
+    const total = services.reduce((sum, s) => sum + s.price, 0);
+    const selectionKey = JSON.stringify([dateKey, selectedTime, barberId, barberName, services]);
+    return { dateKey, time: selectedTime, barberId, barberName,
+      services: Object.freeze(services), total, downPayment: total * 0.5, selectionKey };
+  };
+
+  const rememberPaymentExposure = () => {
+    if (!paymentAttemptRef.current) {
+      attemptSequenceRef.current += 1;
+      paymentAttemptRef.current = Object.freeze({
+        attemptId: `local-attempt-${attemptSequenceRef.current}`,
+        ...currentPaymentSelection(),
+      });
+    }
+    return paymentAttemptRef.current;
+  };
+
+  const paymentAttemptProblem = (now: Date) => {
+    const attempt = paymentAttemptRef.current;
+    if (!attempt) return null;
+    const originalDate = attempt.dateKey ? parseDateOnly(attempt.dateKey) : null;
+    return bookingStartError(originalDate || undefined, attempt.time, now) ||
+      (attempt.selectionKey === currentPaymentSelection().selectionKey ? null : "The original payment selection changed");
+  };
+
+  const closePaymentDialogs = () => {
+    setShowConfirmDialog(false);
+    setShowQRPayment(false);
+    setShowFinalConfirmation(false);
+  };
+
+  const enterPaymentRecovery = () => {
+    if (paymentRecoveryRef.current) return;
+    const recovery = Object.freeze({
+      attempt: rememberPaymentExposure(),
+      bookingWritesStarted: bookingWritesStartedRef.current,
+    });
+    // Latch before any asynchronous state update or later click.
+    paymentRecoveryRef.current = recovery;
+    setPaymentRecovery(recovery);
+    closePaymentDialogs();
+    setSelectedTime("");
+    setStep(3);
+    // Do not clear, delete, re-upload or repurpose the original proof.
+  };
+
+  const returnToAvailableTimes = () => {
+    if (paymentRecoveryRef.current) return;
+    if (paymentAttemptRef.current || uploadedProof || uploadedProofUrl || pendingProofFile) {
+      enterPaymentRecovery();
+      return;
+    }
+    closePaymentDialogs();
+    setSelectedTime("");
+    setStaleSelectionNotice("That time is no longer available. Please choose a future time before payment.");
+    setStep(3);
+  };
+
+  // Use a fresh clock at action boundaries, never merely the render clock.
+  const ensureFreshBookingStart = (): boolean => {
+    if (paymentRecoveryRef.current) return false;
+    const now = new Date();
+    const error = paymentAttemptProblem(now) || bookingStartError(selectedDate, selectedTime, now);
+    if (!error) return true;
+    toast.error(error);
+    returnToAvailableTimes();
+    return false;
+  };
+
+  const handleContinueToPayment = () => {
+    if (!ensureFreshBookingStart() || bookingSubmissionActiveRef.current) return;
+    if (!selectedDate || !selectedTime || !selectedBarber || !selectedServices.length) return;
+    // Step 4 itself shows the payment QR, not just the subsequent dialog.
+    rememberPaymentExposure();
+    setStep(4);
+  };
 
   const handleProceedToPayment = () => {
+    if (!ensureFreshBookingStart() || bookingSubmissionActiveRef.current) return;
+    if (!selectedDate || !selectedTime || !selectedBarber || !selectedServices.length) return;
+    rememberPaymentExposure();
     setShowConfirmDialog(false);
-    // Always show QR payment (GCash is the only payment method)
     setShowQRPayment(true);
   };
 
+  const handleLeavePaymentReview = () => {
+    if (paymentRecoveryRef.current || bookingSubmissionActiveRef.current) return;
+    if (!ensureFreshBookingStart()) return;
+    // Keep a still-valid, identical exposed selection available, without clearing proof.
+    closePaymentDialogs();
+    setStep(3);
+  };
+
+  const handleCancelPayment = () => {
+    if (paymentRecoveryRef.current || bookingSubmissionActiveRef.current) return;
+    if (!ensureFreshBookingStart()) return;
+    // Closing a QR is not evidence that no money was transferred.
+    // Preserve the attempt and proof; the same binding remains authoritative.
+    setShowQRPayment(false);
+  };
+
+  const handlePaymentClockChange = () => {
+    if (paymentRecoveryRef.current || bookingWritesStartedRef.current) return;
+    if (paymentAttemptRef.current || (selectedDate && selectedTime)) {
+      const now = new Date();
+      if (paymentAttemptProblem(now) || bookingStartError(selectedDate, selectedTime, now)) {
+        returnToAvailableTimes();
+      }
+    }
+  };
+
+  useEffect(() => {
+    handlePaymentClockChange();
+  }, [appointmentClock, selectedDate, selectedTime, selectedBarber, selectedServices, uploadedProof, uploadedProofUrl, pendingProofFile]);
+
+  const handleRemoveProof = () => {
+    if (bookingSubmissionActiveRef.current || !ensureFreshBookingStart()) return;
+    setUploadedProof(null);
+    setUploadedProofUrl(null);
+    setPendingProofFile(null);
+  };
+
   const handleConfirmBooking = async () => {
+    if (paymentRecoveryRef.current || bookingSubmissionActiveRef.current) return;
     if (
       selectedServices.length === 0 ||
       !selectedBarber ||
@@ -634,7 +758,14 @@ export function BookingFlow({
       !selectedTime
     )
       return;
+    if (!ensureFreshBookingStart()) return;
+    if (!paymentAttemptRef.current) {
+      if (uploadedProof || uploadedProofUrl || pendingProofFile) enterPaymentRecovery();
+      else toast.error("Return to payment review first");
+      return;
+    }
 
+    bookingSubmissionActiveRef.current = true;
     setIsSubmittingBooking(true);
 
     try {
@@ -678,6 +809,12 @@ export function BookingFlow({
         }
       }
 
+      // Upload can take time. Recheck before any appointment/payment write.
+      if (!ensureFreshBookingStart()) {
+        setIsSubmittingBooking(false);
+        return;
+      }
+
       // Calculate total price for all services
       const totalPrice = selectedServices.reduce((sum, service) => sum + service.price, 0);
       const totalDownPayment = totalPrice * 0.5;
@@ -694,6 +831,8 @@ export function BookingFlow({
       });
 
       // Create appointments for all selected services with staggered times
+      // Do not tell the user no booking was created after writes have begun.
+      bookingWritesStartedRef.current = true;
       const appointmentPromises = serviceTimeMappings.map(async ({ service, appointmentTime }) => {
         const newAppointment: any = {
           // Don't set ID - let database generate UUID
@@ -763,6 +902,9 @@ export function BookingFlow({
         `${selectedServices.length} service(s) booked! Waiting for payment verification by admin.`,
       );
 
+      // Only a completed existing booking flow clears the local attempt.
+      paymentAttemptRef.current = null;
+      bookingWritesStartedRef.current = false;
       // Reset form and switch to history tab immediately (no delay)
       setStep(1);
       setSelectedService(null);
@@ -786,8 +928,12 @@ export function BookingFlow({
       );
       setIsSubmittingBooking(false);
       setShowFinalConfirmation(false);
+      if (bookingWritesStartedRef.current) enterPaymentRecovery();
+    } finally {
+      bookingSubmissionActiveRef.current = false;
     }
   };
+  // END MOUNTED PAYMENT RECOVERY HANDLERS
 
   const totalPrice = selectedServices.reduce((sum, s) => sum + s.price, 0);
   const downPayment = (totalPrice * 0.5).toFixed(2);
@@ -800,8 +946,36 @@ export function BookingFlow({
     return date;
   });
 
+  if (paymentRecovery) {
+    const attempt = paymentRecovery.attempt;
+    return (
+      <div role="alert" className="rounded-lg border-2 border-red-300 bg-red-50 p-5 text-[#5C4A3A] space-y-3">
+        <h2 className="font-semibold">Payment recovery required</h2>
+        <p>{paymentRecovery.bookingWritesStarted
+          ? "Booking creation status is not verified."
+          : "Booking was not created for this attempt."}</p>
+        <p>Do not pay or upload proof again. Keep your original payment proof and contact the shop to reconcile this attempt before booking again.</p>
+        <dl className="space-y-1 text-sm">
+          <div><dt className="inline font-medium">Local attempt: </dt><dd className="inline">{attempt.attemptId}</dd></div>
+          <div><dt className="inline font-medium">Original date and time: </dt><dd className="inline">{attempt.dateKey || "Not available"} {attempt.time}</dd></div>
+          <div><dt className="inline font-medium">Barber: </dt><dd className="inline">{attempt.barberName || "Not available"}</dd></div>
+          <div><dt className="inline font-medium">Services: </dt><dd className="inline">{attempt.services.map(s => s.name).join(", ") || "Not available"}</dd></div>
+          <div><dt className="inline font-medium">Original total: </dt><dd className="inline">₱{attempt.total.toFixed(2)}</dd></div>
+          <div><dt className="inline font-medium">Original down payment: </dt><dd className="inline">₱{attempt.downPayment.toFixed(2)}</dd></div>
+          <div><dt className="inline font-medium">Proof in this open page: </dt><dd className="inline">{pendingProofFile || uploadedProof || uploadedProofUrl ? "Retained for this session" : "No proof selected here; retain your original receipt if you paid"}</dd></div>
+        </dl>
+        <p className="text-sm">This is not a confirmed payment, booking, refund or durable recovery record. Keep your own receipt and these details before leaving this page; recovery across reloads is not guaranteed.</p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
+      {staleSelectionNotice && (
+        <div role="alert" className="rounded-lg border border-[#DB9D47] bg-[#FFF9F0] p-3 text-[#5C4A3A] text-sm">
+          {staleSelectionNotice}
+        </div>
+      )}
       {/* Progress Steps */}
       <Card className="border-[#E8DCC8]">
         <CardContent className="pt-6">
@@ -1404,17 +1578,7 @@ export function BookingFlow({
                     weekends={true}
                     dateClick={(info) => {
                       const clickedDate = new Date(info.date);
-                      const today = new Date();
-                      today.setHours(0, 0, 0, 0);
-                      const maxDate = new Date();
-                      maxDate.setDate(maxDate.getDate() + 30);
-                      maxDate.setHours(23, 59, 59, 999);
-
-                      // Check if date is outside valid range
-                      if (
-                        clickedDate < today ||
-                        clickedDate > maxDate
-                      ) {
+                      if (!isWithinManilaBookingDateRange(clickedDate, new Date())) {
                         toast.error(
                           "Please select a date within the next 30 days",
                         );
@@ -1438,12 +1602,6 @@ export function BookingFlow({
                         ? `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, "0")}-${String(selectedDate.getDate()).padStart(2, "0")}`
                         : undefined;
 
-                      const today = new Date();
-                      today.setHours(0, 0, 0, 0);
-                      const maxDate = new Date();
-                      maxDate.setDate(maxDate.getDate() + 30);
-                      maxDate.setHours(23, 59, 59, 999);
-
                       const classes = [];
 
                       // Add selected class
@@ -1451,14 +1609,7 @@ export function BookingFlow({
                         classes.push("fc-day-selected");
                       }
 
-                      // Check if date is outside valid range
-                      const cellDate = new Date(arg.date);
-                      cellDate.setHours(0, 0, 0, 0);
-
-                      if (
-                        cellDate < today ||
-                        cellDate > maxDate
-                      ) {
+                      if (!isWithinManilaBookingDateRange(arg.date, new Date(appointmentClock))) {
                         classes.push("fc-day-disabled");
                         classes.push("fc-day-out-of-range");
                       }
@@ -1470,25 +1621,6 @@ export function BookingFlow({
                       }
 
                       return classes;
-                    }}
-                    dayCellDidMount={(arg) => {
-                      const today = new Date();
-                      today.setHours(0, 0, 0, 0);
-                      const maxDate = new Date();
-                      maxDate.setDate(maxDate.getDate() + 30);
-                      maxDate.setHours(23, 59, 59, 999);
-
-                      const cellDate = new Date(arg.date);
-                      cellDate.setHours(0, 0, 0, 0);
-
-                      // Disable click events for dates outside range or Sundays
-                      if (
-                        cellDate < today ||
-                        cellDate > maxDate ||
-                        arg.date.getDay() === 0
-                      ) {
-                        arg.el.style.pointerEvents = "none";
-                      }
                     }}
                     dayCellContent={(arg) => {
                       // Extract day number (remove any suffix like 'st', 'nd', 'rd', 'th')
@@ -1558,7 +1690,7 @@ export function BookingFlow({
                     <div className="border-2 border-[#DB9D47] bg-[#FFF9F0] rounded-lg p-6 text-center">
                       <AlertCircle className="w-12 h-12 text-[#DB9D47] mx-auto mb-3" />
                       <p className="text-sm text-[#5C4A3A] font-medium mb-2">
-                        All time slots are booked for this date
+                        No future slots are available for this date
                       </p>
                       <p className="text-xs text-[#87765E]">
                         Please select a different date
@@ -1654,7 +1786,7 @@ export function BookingFlow({
                             </div>
                             {disabled && (
                               <span className="text-xs text-[#B5A490] mt-1 block ml-6">
-                                Booked
+                                {isFutureManilaSlot(selectedDate, time, new Date(appointmentClock)) ? "Unavailable" : "Elapsed"}
                               </span>
                             )}
                           </button>
@@ -1676,8 +1808,8 @@ export function BookingFlow({
               </Button>
               <Button
                 className="flex-1 bg-[#DB9D47] hover:bg-[#C58A38] text-white"
-                disabled={!selectedDate || !selectedTime}
-                onClick={() => setStep(4)}
+                disabled={!selectedDate || !selectedTime || isTimeDisabled(selectedTime)}
+                onClick={handleContinueToPayment}
               >
                 Continue to Payment
               </Button>
@@ -1791,14 +1923,15 @@ export function BookingFlow({
             <div className="flex gap-4">
               <Button
                 variant="outline"
-                onClick={() => setStep(3)}
+                onClick={handleLeavePaymentReview}
                 className="flex-1 border-[#E8DCC8] text-[#5C4A3A] hover:bg-[#FBF7EF]"
               >
-                Back
+                Back to time selection
               </Button>
               <Button
                 className="flex-1 bg-[#DB9D47] hover:bg-[#C58A38] text-white"
-                onClick={() => setShowConfirmDialog(true)}
+                disabled={bookingStartError(selectedDate, selectedTime, new Date(appointmentClock)) !== null}
+                onClick={() => { if (ensureFreshBookingStart()) setShowConfirmDialog(true); }}
               >
                 Confirm Booking
               </Button>
@@ -1900,11 +2033,12 @@ export function BookingFlow({
           </div>
 
           <AlertDialogFooter>
-            <AlertDialogCancel className="border-[#E8DCC8] text-[#5C4A3A] hover:bg-[#FBF7EF]">
-              No, Go Back
+            <AlertDialogCancel onClick={handleCancelPayment} className="border-[#E8DCC8] text-[#5C4A3A] hover:bg-[#FBF7EF]">
+              Go Back Safely
             </AlertDialogCancel>
             <AlertDialogAction
               onClick={handleProceedToPayment}
+              disabled={bookingStartError(selectedDate, selectedTime, new Date(appointmentClock)) !== null}
               className="bg-[#DB9D47] hover:bg-[#C58A38] text-white"
             >
               Yes, Proceed to Payment
@@ -1916,7 +2050,10 @@ export function BookingFlow({
       {/* QR Payment Dialog - Compressed */}
       <AlertDialog
         open={showQRPayment}
-        onOpenChange={setShowQRPayment}
+        onOpenChange={(open) => {
+          if (!open) { handleCancelPayment(); return; }
+          if (ensureFreshBookingStart()) setShowQRPayment(true);
+        }}
       >
         <AlertDialogContent className="border-[#E8DCC8] max-w-[95vw] sm:max-w-md max-h-[90vh] overflow-y-auto">
           <AlertDialogHeader>
@@ -1924,9 +2061,8 @@ export function BookingFlow({
               <QrCode className="w-4 h-4 text-[#DB9D47]" />
               Complete Payment
             </AlertDialogTitle>
-            <AlertDialogDescription className="sr-only">
-              Scan the QR code and upload your payment proof to
-              complete the booking
+            <AlertDialogDescription className="text-xs text-[#87765E]">
+              If you already transferred the payment for this exact selection, do not pay again. Keep and use the original proof.
             </AlertDialogDescription>
           </AlertDialogHeader>
 
@@ -1971,6 +2107,7 @@ export function BookingFlow({
                 type="file"
                 accept="image/*"
                 onChange={(e) => {
+                  if (bookingSubmissionActiveRef.current || !ensureFreshBookingStart()) return;
                   const file = e.target.files?.[0];
                   if (file) {
                     if (!file.type.startsWith("image/")) {
@@ -2007,11 +2144,10 @@ export function BookingFlow({
                 <button
                   type="button"
                   aria-label="Upload proof of payment"
-                  onClick={() =>
-                    document
-                      .getElementById("payment-proof")
-                      ?.click()
-                  }
+                  onClick={() => {
+                    if (ensureFreshBookingStart() && !bookingSubmissionActiveRef.current)
+                      document.getElementById("payment-proof")?.click();
+                  }}
                   className="border-2 border-dashed border-[#E8DCC8] rounded-lg p-3 sm:p-4 flex flex-col items-center justify-center cursor-pointer hover:border-[#DB9D47] transition-colors"
                 >
                   {isUploadingProof ? (
@@ -2046,11 +2182,10 @@ export function BookingFlow({
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() =>
-                        document
-                          .getElementById("payment-proof")
-                          ?.click()
-                      }
+                      onClick={() => {
+                        if (ensureFreshBookingStart() && !bookingSubmissionActiveRef.current)
+                          document.getElementById("payment-proof")?.click();
+                      }}
                       className="flex-1 border-[#DB9D47] text-[#DB9D47] hover:bg-[#DB9D47] hover:text-white text-[10px] sm:text-xs h-7 sm:h-8"
                     >
                       Change
@@ -2058,11 +2193,7 @@ export function BookingFlow({
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => {
-                        setUploadedProof(null);
-                        setUploadedProofUrl(null);
-                        setPendingProofFile(null);
-                      }}
+                      onClick={handleRemoveProof}
                       className="border-[#E57373] text-[#E57373] hover:bg-[#E57373] hover:text-white text-[10px] sm:text-xs h-7 sm:h-8"
                     >
                       Remove
@@ -2094,18 +2225,14 @@ export function BookingFlow({
 
           <AlertDialogFooter className="gap-2 flex-col sm:flex-row">
             <AlertDialogCancel
-              onClick={() => {
-                setShowQRPayment(false);
-                setUploadedProof(null);
-                setUploadedProofUrl(null);
-                setPendingProofFile(null);
-              }}
+              onClick={handleCancelPayment}
               className="border-[#E8DCC8] text-xs sm:text-sm h-8 sm:h-9 w-full sm:w-auto"
             >
-              Cancel
+              Close without deleting proof
             </AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
+                if (bookingSubmissionActiveRef.current || !ensureFreshBookingStart()) return;
                 if (!uploadedProof) {
                   toast.error(
                     "Please upload a payment proof image",
@@ -2114,7 +2241,7 @@ export function BookingFlow({
                 }
                 setShowFinalConfirmation(true);
               }}
-              disabled={!uploadedProof}
+              disabled={!uploadedProof || bookingStartError(selectedDate, selectedTime, new Date(appointmentClock)) !== null}
               className="bg-[#DB9D47] hover:bg-[#C88A35] text-white text-xs sm:text-sm h-8 sm:h-9 w-full sm:w-auto"
             >
               <CheckCircle2 className="w-3 h-3 mr-1.5" />
@@ -2240,7 +2367,9 @@ export function BookingFlow({
 
           <AlertDialogFooter className="gap-2 sm:gap-2">
             <AlertDialogCancel
-              onClick={() => setShowFinalConfirmation(false)}
+              onClick={() => {
+                if (ensureFreshBookingStart()) setShowFinalConfirmation(false);
+              }}
               disabled={isSubmittingBooking}
               className="border-[#D4C5B0] text-[#5C4A3A] hover:bg-[#F5EDD8]"
             >
@@ -2248,7 +2377,7 @@ export function BookingFlow({
             </AlertDialogCancel>
             <AlertDialogAction
               onClick={handleConfirmBooking}
-              disabled={isSubmittingBooking}
+              disabled={isSubmittingBooking || bookingStartError(selectedDate, selectedTime, new Date(appointmentClock)) !== null}
               className="bg-gradient-to-r from-[#DB9D47] to-[#C88A3C] hover:from-[#C88A3C] hover:to-[#B87A2E] text-white shadow-lg disabled:opacity-50"
             >
               <CheckCircle className="w-4 h-4 mr-2" />
