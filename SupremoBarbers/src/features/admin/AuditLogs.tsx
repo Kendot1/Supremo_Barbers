@@ -221,7 +221,7 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
               <Activity className="w-5 h-5 text-[#DB9D47]" />
               <div>
                 <CardTitle className="text-[#5C4A3A]">Audit Logs</CardTitle>
-                <CardDescription className="text-[#87765E]">Track all system activities and user actions</CardDescription>
+                <CardDescription className="text-[#87765E]">Recorded activity. Client reports and legacy entries are not evidence of committed actions; statistics reflect recorded labels.</CardDescription>
               </div>
             </div>
             <DropdownMenu>

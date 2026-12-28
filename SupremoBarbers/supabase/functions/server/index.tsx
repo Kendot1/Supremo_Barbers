@@ -39,6 +39,7 @@ import {
   resolveAiChatAccess,
 } from "./aiChatAccess.ts";
 import { resolveRegistrationRole, normalizeRegistrationRole } from "./registrationRole.ts";
+import { buildClientAuditReport, readClientAuditReportBody } from "./clientAuditReport.ts";
 
 // Temporarily disabled load balancing to debug
 // import {
@@ -8532,74 +8533,36 @@ app.get(
  */
 app.post("/make-server-70e1fc66/api/audit-logs", async (c) => {
   try {
-    console.log("📝 [AUDIT] createAuditLog called");
-    const body = await c.req.json();
     const requestUser = getRequestUser(c);
-    if (!requestUser) {
-      return c.json({ success: false, error: "Unauthorized" }, 401);
+    if (!requestUser || requestUser.is_active !== true) {
+      return c.json({ success: false, error: "AUDIT_REPORT_ACTIVE_ACTOR_REQUIRED" }, 401);
+    }
+    const parsed = await readClientAuditReportBody(c.req.raw);
+    if (parsed.ok === false) {
+      return c.json({ success: false, error: parsed.code }, parsed.status);
+    }
+    const report = buildClientAuditReport(requestUser, parsed.body);
+    if (report.ok === false) {
+      return c.json({ success: false, error: report.code }, report.status);
     }
 
-    const supabase = getAdminClient();
-
-    // Map frontend fields to database schema
-    // Frontend sends (after toSnakeCase): user_id, user_role, user_name, user_email, action, entity_type, entity_id, details, status
-    // Database has: id, user_id, username, email, action, resource, entity_type, entity_id, details, status, created_at
-    const logData: any = {
-      action: body.action,
-      status: body.status || "success",
-      details: body.details || {},
-    };
-
-    // Add optional fields only if they exist
-    // Validate user_id is a valid UUID before inserting
-    if (body.user_id && isPrivilegedRole(requestUser.role)) {
-      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-      if (uuidRegex.test(body.user_id)) {
-        logData.user_id = body.user_id;
-      } else {
-        console.warn(`⚠️ [AUDIT] Invalid user_id received: "${body.user_id}", skipping field`);
-      }
-    }
-    if (!isPrivilegedRole(requestUser.role)) {
-      logData.user_id = requestUser.id;
-      logData.username = requestUser.name || requestUser.email || "User";
-      logData.email = requestUser.email || null;
-      logData.resource = requestUser.role || "user";
-    }
-    if (isPrivilegedRole(requestUser.role)) {
-      if (body.user_name) logData.username = body.user_name;
-      if (body.user_email) logData.email = body.user_email;
-      if (body.user_role) logData.resource = body.user_role;
-    }
-    if (body.entity_type) logData.entity_type = body.entity_type;
-    if (body.entity_id) logData.entity_id = body.entity_id;
-
-    const { data, error } = await supabase
+    // Actor-relative unverified activity only. Never a client-confirmed
+    // payment, business target, status change, deletion or committed audit.
+    const { data, error } = await getAdminClient()
       .from("audit_logs")
-      .insert(logData)
-      .select()
+      .insert(report.row)
+      .select("id")
       .single();
 
-    if (error) throw error;
-
-    console.log("✅ [AUDIT] Audit log created:", data.id);
+    if (error || !data) {
+      return c.json({ success: false, error: "AUDIT_CLIENT_REPORT_NOT_RECORDED" }, 500);
+    }
     return c.json({
       success: true,
-      data,
+      data: { id: data.id, provenance: "client_reported_v1", authoritative: false },
     });
-  } catch (error: any) {
-    console.error(
-      "❌ [AUDIT] Error creating audit log:",
-      error,
-    );
-    return c.json(
-      {
-        success: false,
-        message: "Failed to create audit log",
-        error: error.message,
-      },
-      500,
-    );
+  } catch {
+    return c.json({ success: false, error: "AUDIT_CLIENT_REPORT_NOT_RECORDED" }, 500);
   }
 });
 

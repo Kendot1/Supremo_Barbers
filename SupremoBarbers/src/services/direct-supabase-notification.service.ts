@@ -122,7 +122,7 @@ export async function createDirectNotification(
 }
 
 /**
- * Create audit log directly in Supabase database
+ * Compatibility helper for authenticated unverified client reports
  */
 export async function createDirectAuditLog(auditData: {
   user_id: string;
@@ -138,39 +138,11 @@ export async function createDirectAuditLog(auditData: {
   ip_address?: string;
   user_agent?: string;
 }): Promise<any> {
-  try {
-  
-
-    // Insert into Supabase audit_logs table
-    const { data, error } = await supabase
-      .from('audit_logs')
-      .insert({
-        user_id: auditData.user_id,
-        user_role: auditData.user_role,
-        user_name: auditData.user_name || null,
-        user_email: auditData.user_email || null,
-        action: auditData.action,
-        entity_type: auditData.entity_type || null,
-        entity_id: auditData.entity_id || null,
-        description: auditData.description,
-        status: auditData.status,
-        metadata: auditData.metadata || null,
-        ip_address: auditData.ip_address || 'unknown',
-        user_agent: auditData.user_agent || navigator.userAgent,
-        created_at: new Date().toISOString(),
-      });
-
-    if (error) {
-      console.error('❌ DIRECT SUPABASE: Error creating audit log:', error);
-      throw error;
-    }
-
- 
-    return true;
-  } catch (error: any) {
-    console.error('❌ DIRECT SUPABASE: Failed to create audit log:', error);
-    throw error;
-  }
+  // Legacy helper can no longer insert rows through the browser data API.
+  // Only the authenticated server's unverified report path is permitted.
+  const { default: API } = await import('./api.service');
+  await API.auditLogs.create({ action: auditData.action, entityType: auditData.entity_type });
+  return true;
 }
 
 /**

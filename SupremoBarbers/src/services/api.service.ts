@@ -107,6 +107,83 @@ function toCamelCase(obj: any): any {
   return camelCaseObj;
 }
 
+// Display adapter only: a stored marker is never proof of origin while
+// direct-table grants/RLS remain unverified. Every reserved namespaced row,
+// including corrupt/missing markers, is projected BEFORE recursive conversion.
+const CLIENT_REPORT_ACTIONS = new Set([
+  'user_login', 'user_logout', 'user_registered', 'password_changed',
+  'profile_updated', 'avatar_uploaded', 'sign_out_all_devices', 'new_device_login',
+  'appointment_created', 'appointment_pending', 'appointment_approved',
+  'appointment_verified', 'appointment_confirmed', 'appointment_upcoming',
+  'appointment_completed', 'appointment_cancelled', 'appointment_rejected',
+  'appointment_rescheduled', 'appointment_cancelled_by_barber',
+  'appointment_cancelled_by_admin', 'payment_verified', 'payment_approved',
+  'payment_rejected', 'payment_proof_uploaded', 'review_submitted',
+  'service_created', 'service_updated', 'user_created', 'user_updated',
+  'user_suspended', 'user_unsuspended', 'barber_created', 'barber_updated',
+  'settings_changed', 'report_generated', 'data_exported',
+].map(action => 'client_reported_' + action));
+
+function normalizeAuditRows(data: any): any {
+  if (!Array.isArray(data)) throw new Error('Invalid audit log response.');
+  const own = (obj: any, key: string): unknown =>
+    obj !== null && typeof obj === 'object' && !Array.isArray(obj)
+      ? Object.getOwnPropertyDescriptor(obj, key)?.value
+      : undefined;
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const roles = ['customer', 'barber', 'staff', 'admin', 'super-admin'];
+  const control = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
+  return data.map((raw, index) => {
+    const action = own(raw, 'action');
+    if (typeof action !== 'string' || !action.startsWith('client_reported_')) {
+      return toCamelCase(raw);
+    }
+
+    // Do not recurse into arbitrary report details or reuse the recorded
+    // status, description, target, amount, reason, proof or metadata.
+    const rawDetails = own(raw, 'details');
+    const knownAction = CLIENT_REPORT_ACTIONS.has(action);
+    const markerPresent = own(rawDetails, 'provenance') === 'client_reported_v1' &&
+      own(rawDetails, 'verification') === 'unverified' &&
+      !Object.prototype.hasOwnProperty.call(rawDetails, 'hasOwnProperty');
+    const snakeId = own(raw, 'user_id');
+    const camelId = own(raw, 'userId');
+    const actorCandidate = snakeId === undefined ? camelId : snakeId;
+    const actorId = typeof actorCandidate === 'string' && uuid.test(actorCandidate) &&
+      (snakeId === undefined || camelId === undefined || snakeId === camelId)
+      ? actorCandidate.toLowerCase() : '';
+    const storedName = own(raw, 'username');
+    const storedRole = own(raw, 'resource');
+    const displayName = actorId && typeof storedName === 'string' && storedName.length <= 128 &&
+      storedName.trim() && !control.test(storedName) ? storedName.trim() : 'Unavailable actor';
+    const displayRole = actorId && typeof storedRole === 'string' && roles.includes(storedRole)
+      ? storedRole : 'unknown';
+    const validMarker = markerPresent && knownAction && !!actorId;
+    const provenance = validMarker ? 'client_reported_v1' : 'client_reported_unknown_or_corrupt';
+    const description = validMarker
+      ? 'Unverified client activity report. No business outcome confirmed.'
+      : 'Unverified client activity report (provenance unavailable or corrupt). No business outcome confirmed.';
+    const recordId = own(raw, 'id');
+    const rawTime = own(raw, 'created_at') ?? own(raw, 'createdAt');
+    const createdAt = typeof rawTime === 'string' && rawTime.length <= 40 &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(rawTime) &&
+      Number.isFinite(Date.parse(rawTime)) ? rawTime : '';
+    return {
+      id: typeof recordId === 'string' && uuid.test(recordId) ? recordId : 'client-report-unavailable-' + index,
+      userId: actorId,
+      userName: displayName,
+      userRole: displayRole,
+      action: knownAction ? action : 'client_reported_unknown',
+      entityType: 'user',
+      entityId: actorId,
+      status: 'warning',
+      description,
+      details: { provenance, verification: 'unverified', description },
+      createdAt,
+    };
+  });
+}
+
 // Helper function for API calls
 function allowsAnonymousRequest(endpoint: string, method: string): boolean {
   const path = endpoint.split('?')[0];
@@ -1292,7 +1369,7 @@ const API = {
 
       const query = params.toString() ? `?${params.toString()}` : '';
       const data = await apiCall<any[]>(`/audit-logs${query}`, undefined, false);
-      return toCamelCase(data);
+      return normalizeAuditRows(data);
     },
 
     getByUserId: async (userId: string, limit?: number) => {
@@ -1301,7 +1378,7 @@ const API = {
 
       const query = limit ? `?limit=${limit}` : '';
       const data = await apiCall<any[]>(`/audit-logs/user/${userId}${query}`, undefined, false);
-      return toCamelCase(data);
+      return normalizeAuditRows(data);
     },
 
     getByEntity: async (entityType: string, entityId: string, limit?: number) => {
@@ -1310,17 +1387,18 @@ const API = {
 
       const query = limit ? `?limit=${limit}` : '';
       const data = await apiCall<any[]>(`/audit-logs/entity/${entityType}/${entityId}${query}`, undefined, false);
-      return toCamelCase(data);
+      return normalizeAuditRows(data);
     },
 
     create: async (log: any) => {
-      if (USE_LOCAL_BACKEND) return LocalBackend.auditLogs.create(log);
-
-
-      const snakeData = toSnakeCase(log);
+      // Never create an apparent authoritative audit entry in localStorage.
+      if (USE_LOCAL_BACKEND) throw new Error('Client activity reports require the authenticated server.');
+      if (!log || typeof log.action !== 'string') throw new Error('Invalid client activity report.');
+      const category = log.entityType ?? log.entity_type;
+      if (category !== undefined && typeof category !== 'string') throw new Error('Invalid client activity report.');
       const data = await apiCall<any>('/audit-logs', {
         method: 'POST',
-        body: JSON.stringify(snakeData),
+        body: JSON.stringify({ action: log.action, ...(category === undefined ? {} : { entity_type: category }) }),
       }, false);
       return toCamelCase(data);
     },

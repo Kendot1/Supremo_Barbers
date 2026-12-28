@@ -208,6 +208,7 @@ export function AuditLogViewer() {
 
   return (
     <div className="space-y-6">
+      <p className="text-sm text-[#87765E]">Client reports and legacy entries are not evidence of committed actions. Statistics reflect recorded labels.</p>
       {/* Statistics Cards */}
       {statistics && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
