@@ -15,9 +15,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../../components/ui/select';
 import { UserPlus, Search, Edit, CheckCircle2, XCircle, Loader2, Users, UserCheck, UserPlus as UserPlusIcon, Download } from 'lucide-react';
-import { Tooltip, TooltipTrigger, TooltipContent } from '../../components/ui/tooltip';
 import { toast } from 'sonner';
-import { PasswordConfirmationDialog } from '../auth/PasswordConfirmationDialog';
 import API from '../../services/api.service';
 import {
   exportToCSV,
@@ -49,15 +47,6 @@ export function UserManagement() {
     email: '',
     password: '',
     role: 'customer',
-  });
-  const [passwordConfirmation, setPasswordConfirmation] = useState<{
-    isOpen: boolean;
-    action: 'edit' | null;
-    userId: string | null;
-  }>({
-    isOpen: false,
-    action: null,
-    userId: null,
   });
   const [currentPage, setCurrentPage] = useState(1);
   const [usersPerPage, setUsersPerPage] = useState(10);
@@ -194,50 +183,6 @@ export function UserManagement() {
     }
   };
 
-  const handleToggleStatus = (userId: string) => {
-    setPasswordConfirmation({
-      isOpen: true,
-      action: 'edit',
-      userId,
-    });
-  };
-
-  const confirmToggleStatus = async () => {
-    if (passwordConfirmation.userId) {
-      const targetId = passwordConfirmation.userId;
-
-      // Close modal instantly
-      setPasswordConfirmation({ isOpen: false, action: null, userId: null });
-
-      try {
-        const user = users.find(u => u.id === targetId);
-        if (!user) return;
-
-        // Optimistic UI Update
-        setUsers(prev => prev.map(u =>
-          u.id === targetId ? { ...u, isActive: !u.isActive } : u
-        ));
-
-        // Use the proper suspend/unsuspend API endpoints
-        if (user.isActive) {
-          await API.users.suspend(targetId);
-          toast.success(`${user.name}'s account has been deactivated`);
-        } else {
-          await API.users.unsuspend(targetId);
-          toast.success(`${user.name}'s account has been reactivated`);
-        }
-
-        // Refresh users list from database in background
-        fetchUsers();
-      } catch (error) {
-        console.error('Error updating user status:', error);
-        toast.error('Failed to update user status');
-        fetchUsers(); // Revert on failure
-      }
-    }
-  };
-
-
   const handleExportToCSV = () => {
     if (filteredUsers.length === 0) {
       toast.error('No customers to export');
@@ -312,7 +257,7 @@ export function UserManagement() {
           <div className="flex items-center justify-between">
             <div className="min-w-0">
               <CardTitle className="text-sm md:text-base">Customer Management</CardTitle>
-              <CardDescription className="text-xs md:text-sm hidden sm:block">Manage customer accounts</CardDescription>
+              <CardDescription className="text-xs md:text-sm hidden sm:block">View customer accounts. Account status is read-only here.</CardDescription>
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
               <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
@@ -428,20 +373,19 @@ export function UserManagement() {
                   <TableHead className="hidden sm:table-cell text-xs sm:text-sm">Email</TableHead>
                   <TableHead className="text-xs sm:text-sm">Status</TableHead>
                   <TableHead className="hidden md:table-cell text-xs sm:text-sm">Join Date</TableHead>
-                  <TableHead className="text-right text-xs sm:text-sm">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {isLoading ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center py-8">
+                    <TableCell colSpan={4} className="text-center py-8">
                       <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2" />
                       <p className="text-sm text-muted-foreground">Loading users from database...</p>
                     </TableCell>
                   </TableRow>
                 ) : currentUsers.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center py-8">
+                    <TableCell colSpan={4} className="text-center py-8">
                       <p className="text-sm text-muted-foreground">No users found</p>
                     </TableCell>
                   </TableRow>
@@ -474,29 +418,6 @@ export function UserManagement() {
                       </Badge>
                     </TableCell>
                     <TableCell className="hidden md:table-cell text-xs sm:text-sm">{user.joinDate}</TableCell>
-                    <TableCell className="text-right py-2.5 sm:py-3">
-                      <div className="flex items-center justify-end gap-1">
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className={`h-7 w-7 sm:h-8 sm:w-auto p-0 sm:px-2 ${user.isActive ? 'text-red-600 hover:text-red-700 hover:bg-red-50' : 'text-green-600 hover:text-green-700 hover:bg-green-50'}`}
-                              onClick={() => handleToggleStatus(user.id)}
-                            >
-                              {user.isActive ? (
-                                <><XCircle className="w-3.5 h-3.5 sm:mr-1" /><span className="hidden sm:inline text-xs">Deactivate</span></>
-                              ) : (
-                                <><CheckCircle2 className="w-3.5 h-3.5 sm:mr-1" /><span className="hidden sm:inline text-xs">Activate</span></>
-                              )}
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            <p>{user.isActive ? 'Deactivate this account' : 'Activate this account'}</p>
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
-                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -515,14 +436,6 @@ export function UserManagement() {
           />
         </CardContent>
 
-      <PasswordConfirmationDialog
-        isOpen={passwordConfirmation.isOpen}
-        onClose={() => setPasswordConfirmation({ isOpen: false, action: null, userId: null })}
-        onConfirm={confirmToggleStatus}
-        title="Confirm Status Change"
-        description="Enter your password to confirm changing this user's status"
-        actionType="edit"
-      />
 
         {/* View User Details Dialog (Mobile View) */}
         <Dialog open={!!viewingUser} onOpenChange={(open) => !open && setViewingUser(null)}>

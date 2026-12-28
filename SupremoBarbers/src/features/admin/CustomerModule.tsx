@@ -8,7 +8,7 @@ import { Badge } from "../../components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "../../components/ui/dialog";
 import { Label } from "../../components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../components/ui/select";
-import { Users, UserPlus, TrendingUp, Calendar, Search, Edit, Trash2, Filter, Download, Ban, CheckCircle2 } from "lucide-react";
+import { Users, UserPlus, TrendingUp, Calendar, Search, Edit, Filter, Download } from "lucide-react";
 import { Tooltip, TooltipTrigger, TooltipContent } from "../../components/ui/tooltip";
 import { toast } from "sonner";
 import { exportToCSV, formatDateForExport } from "../../utils/exportUtils";
@@ -36,7 +36,7 @@ export function CustomerModule() {
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [passwordConfirmation, setPasswordConfirmation] = useState<{
     isOpen: boolean;
-    action: 'suspend' | 'edit' | null;
+    action: 'edit' | null;
     customerId: string | null;
     customerName: string | null;
   }>({
@@ -219,7 +219,6 @@ export function CustomerModule() {
         name: editingCustomer.name,
         email: editingCustomer.email,
         phone: editingCustomer.contact,
-        isActive: editingCustomer.status === 'active',
       });
 
       toast.success(`Customer ${editingCustomer.name} updated in database!`);
@@ -231,43 +230,6 @@ export function CustomerModule() {
       console.error('Error updating customer:', error);
       toast.error('Failed to update customer in database');
       fetchCustomersSilently(); // Revert on failure
-    }
-  };
-
-  const handleSuspendCustomer = (customerId: string, customerName: string) => {
-    setPasswordConfirmation({
-      isOpen: true,
-      action: 'suspend',
-      customerId,
-      customerName,
-    });
-  };
-
-  const confirmSuspendCustomer = async () => {
-    if (!passwordConfirmation.customerId || !passwordConfirmation.customerName) return;
-    const targetId = passwordConfirmation.customerId;
-    const targetName = passwordConfirmation.customerName;
-    const customer = customers.find((candidate: Customer) => candidate.id === targetId);
-    if (!customer) return;
-
-    setPasswordConfirmation({ isOpen: false, action: null, customerId: null, customerName: null });
-    setCustomers((previousCustomers: Customer[]) => previousCustomers.map((customer: Customer) =>
-      customer.id === targetId ? { ...customer, status: customer.status === 'active' ? 'inactive' : 'active' } : customer
-    ));
-
-    try {
-      if (customer.status === 'active') {
-        await API.users.suspend(targetId);
-        toast.success(`Customer ${targetName} account suspended!`);
-      } else {
-        await API.users.unsuspend(targetId);
-        toast.success(`Customer ${targetName} account reactivated!`);
-      }
-      fetchCustomersSilently();
-    } catch (error) {
-      console.error('Error suspending/unsuspending customer:', error);
-      toast.error('Failed to update customer status');
-      fetchCustomersSilently();
     }
   };
 
@@ -346,7 +308,7 @@ export function CustomerModule() {
             <div>
               <CardTitle className="text-[#5C4A3A] text-base md:text-lg">Customer Management</CardTitle>
               <CardDescription className="text-[#87765E] text-xs md:text-sm">
-                Manage customer information and loyalty points
+                Manage customer information and loyalty points. Account status is read-only here.
               </CardDescription>
             </div>
             <div className="flex gap-2 w-full md:w-auto">
@@ -510,29 +472,6 @@ export function CustomerModule() {
                             <p>Edit customer details</p>
                           </TooltipContent>
                         </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className={`h-8 w-8 sm:w-auto p-0 sm:px-2 ${
-                                customer.status === 'active'
-                                  ? "text-[#F59E0B] hover:text-[#D97706] hover:bg-[#FBF7EF]"
-                                  : "text-[#94A670] hover:text-[#7A8E5A] hover:bg-[#FBF7EF]"
-                              }`}
-                              onClick={() => handleSuspendCustomer(customer.id, customer.name)}
-                            >
-                              {customer.status === 'active' ? (
-                                <><Ban className="w-4 h-4 sm:mr-1" /><span className="hidden sm:inline text-xs">Suspend</span></>
-                              ) : (
-                                <><CheckCircle2 className="w-4 h-4 sm:mr-1" /><span className="hidden sm:inline text-xs">Activate</span></>
-                              )}
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            <p>{customer.status === 'active' ? 'Suspend this account' : 'Reactivate this account'}</p>
-                          </TooltipContent>
-                        </Tooltip>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -608,24 +547,11 @@ export function CustomerModule() {
         isOpen={passwordConfirmation.isOpen}
         onClose={() => setPasswordConfirmation({ isOpen: false, action: null, customerId: null, customerName: null })}
         onConfirm={() => {
-          if (passwordConfirmation.action === 'suspend') confirmSuspendCustomer();
-          else if (passwordConfirmation.action === 'edit') confirmEditCustomer();
+          if (passwordConfirmation.action === 'edit') confirmEditCustomer();
         }}
-        title={passwordConfirmation.action === 'suspend'
-          ? (() => {
-            const customer = customers.find((candidate: Customer) => candidate.id === passwordConfirmation.customerId);
-            return customer?.status === 'active' ? 'Confirm Account Suspension' : 'Confirm Account Reactivation';
-          })()
-          : 'Confirm Customer Edit'}
-        description={passwordConfirmation.action === 'suspend'
-          ? (() => {
-            const customer = customers.find((candidate: Customer) => candidate.id === passwordConfirmation.customerId);
-            return customer?.status === 'active'
-              ? `Enter your password to suspend ${passwordConfirmation.customerName}'s account`
-              : `Enter your password to reactivate ${passwordConfirmation.customerName}'s account`;
-          })()
-          : `Enter your password to edit ${passwordConfirmation.customerName}`}
-        actionType={passwordConfirmation.action === 'suspend' ? 'suspend' : 'edit'}
+        title="Confirm Customer Edit"
+        description={`Enter your password to edit ${passwordConfirmation.customerName}`}
+        actionType="edit"
       />
       {/* View Customer Details Dialog (Mobile View) */}
       <Dialog open={!!viewingCustomer} onOpenChange={(open) => !open && setViewingCustomer(null)}>
