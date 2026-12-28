@@ -51,7 +51,7 @@ import { toast } from "sonner";
 import { cn } from "../../components/ui/utils";
 import type { User as UserType, Appointment } from "../../types/domain";
 import { ScrollArea } from "../../components/ui/scroll-area";
-import { isActiveAppointmentStatus } from "../../utils/appointmentRules";
+import { isActiveAppointmentStatus, isAppointmentTimeAvailable } from "../../utils/appointmentRules";
 
 interface BookingFlowProps {
   user: UserType;
@@ -459,6 +459,7 @@ export function BookingFlow({
       return false;
 
     const dateString = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, "0")}-${String(selectedDate.getDate()).padStart(2, "0")}`;
+    if (!isAppointmentTimeAvailable(dateString, time, "Asia/Manila")) return true;
     const newBookingStart = timeToMinutes(time);
     const newBookingEnd =
       newBookingStart + selectedService.duration;

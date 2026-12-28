@@ -14,7 +14,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../../components/ui/select';
-import { UserPlus, Search, Edit, Trash2, CheckCircle2, XCircle, Loader2, Users, UserCheck, UserPlus as UserPlusIcon, Download } from 'lucide-react';
+import { UserPlus, Search, Edit, CheckCircle2, XCircle, Loader2, Users, UserCheck, UserPlus as UserPlusIcon, Download } from 'lucide-react';
 import { Tooltip, TooltipTrigger, TooltipContent } from '../../components/ui/tooltip';
 import { toast } from 'sonner';
 import { PasswordConfirmationDialog } from '../auth/PasswordConfirmationDialog';
@@ -23,6 +23,8 @@ import {
   exportToCSV,
 } from '../../utils/exportUtils';
 import { Pagination } from '../../components/ui/pagination';
+
+import { normalizeUserActiveStatus } from "../../utils/userActiveStatus";
 
 interface UserData {
   id: string;
@@ -38,6 +40,7 @@ export function UserManagement() {
   const [users, setUsers] = useState<UserData[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [userSort, setUserSort] = useState<'name-asc' | 'name-desc' | 'joined-desc'>('name-asc');
   const [filterRole, setFilterRole] = useState('customer'); // Changed default to 'customer'
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [newUser, setNewUser] = useState({
@@ -49,7 +52,7 @@ export function UserManagement() {
   });
   const [passwordConfirmation, setPasswordConfirmation] = useState<{
     isOpen: boolean;
-    action: 'delete' | 'edit' | null;
+    action: 'edit' | null;
     userId: string | null;
   }>({
     isOpen: false,
@@ -77,8 +80,8 @@ export function UserManagement() {
           name: user.name,
           email: user.email,
           role: user.role,
-          isActive: user.isActive !== undefined ? user.isActive : (user.is_active !== undefined ? user.is_active : true),
-          createdAt: user.createdAt || user.created_at || new Date().toISOString(),
+          isActive: normalizeUserActiveStatus(user),
+          createdAt: user.createdAt || user.created_at || '',
           joinDate: (user.createdAt || user.created_at) ? new Date(user.createdAt || user.created_at).toLocaleDateString('en-US', {
             year: 'numeric',
             month: 'short',
@@ -121,6 +124,27 @@ export function UserManagement() {
       statusText.includes(searchTerm.toLowerCase()) ||
       user.joinDate.includes(searchTerm);
     return matchesSearch;
+  });
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, userSort]);
+
+  const sortedUsers = [...filteredUsers].sort((a, b) => {
+    const nameOrder = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+    const exactNameOrder = a.name.localeCompare(b.name);
+    let comparison = 0;
+    if (userSort === 'name-asc') comparison = nameOrder || exactNameOrder;
+    else if (userSort === 'name-desc') comparison = -(nameOrder || exactNameOrder);
+    else {
+      const dateA = Date.parse(a.createdAt);
+      const dateB = Date.parse(b.createdAt);
+      const validA = Number.isFinite(dateA);
+      const validB = Number.isFinite(dateB);
+      if (validA !== validB) comparison = validA ? -1 : 1;
+      else if (validA && dateA !== dateB) comparison = dateB - dateA;
+    }
+    return comparison || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
   });
 
   const handleAddUser = async () => {
@@ -178,14 +202,6 @@ export function UserManagement() {
     });
   };
 
-  const handleDeleteUser = (userId: string) => {
-    setPasswordConfirmation({
-      isOpen: true,
-      action: 'delete',
-      userId,
-    });
-  };
-
   const confirmToggleStatus = async () => {
     if (passwordConfirmation.userId) {
       const targetId = passwordConfirmation.userId;
@@ -221,31 +237,6 @@ export function UserManagement() {
     }
   };
 
-  const confirmDeleteUser = async () => {
-    if (passwordConfirmation.userId) {
-      const targetId = passwordConfirmation.userId;
-
-      // Close modal instantly
-      setPasswordConfirmation({ isOpen: false, action: null, userId: null });
-
-      try {
-        // Optimistic UI Update
-        setUsers(prev => prev.filter(u => u.id !== targetId));
-
-        // Delete user from database
-        await API.users.delete(targetId);
-
-        toast.success('User deleted successfully');
-
-        // Refresh silently
-        fetchUsers();
-      } catch (error) {
-        console.error('Error deleting user:', error);
-        toast.error('Failed to delete user');
-        fetchUsers(); // Revert on failure
-      }
-    }
-  };
 
   const handleExportToCSV = () => {
     if (filteredUsers.length === 0) {
@@ -253,9 +244,8 @@ export function UserManagement() {
       return;
     }
 
-    const headers = ['ID', 'Name', 'Email', 'Role', 'Status', 'Join Date'];
-    const formattedUsers = filteredUsers.map(user => ({
-      'ID': user.id,
+    const headers = ['Name', 'Email', 'Role', 'Status', 'Join Date'];
+    const formattedUsers = sortedUsers.map(user => ({
       'Name': user.name,
       'Email': user.email,
       'Role': user.role,
@@ -268,7 +258,7 @@ export function UserManagement() {
 
   const indexOfLastUser = currentPage * usersPerPage;
   const indexOfFirstUser = indexOfLastUser - usersPerPage;
-  const currentUsers = filteredUsers.slice(indexOfFirstUser, indexOfLastUser);
+  const currentUsers = sortedUsers.slice(indexOfFirstUser, indexOfLastUser);
 
   return (
     <>
@@ -417,6 +407,16 @@ export function UserManagement() {
                 className="pl-9 text-sm"
               />
             </div>
+            <Select value={userSort} onValueChange={(value: 'name-asc' | 'name-desc' | 'joined-desc') => setUserSort(value)}>
+              <SelectTrigger aria-label="Sort customers" className="w-40">
+                <SelectValue placeholder="Sort by" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="name-asc">Name A–Z</SelectItem>
+                <SelectItem value="name-desc">Name Z–A</SelectItem>
+                <SelectItem value="joined-desc">Newest joined</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
           {/* Users Table */}
@@ -495,22 +495,6 @@ export function UserManagement() {
                             <p>{user.isActive ? 'Deactivate this account' : 'Activate this account'}</p>
                           </TooltipContent>
                         </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 w-7 sm:h-8 sm:w-auto p-0 sm:px-2 text-red-600 hover:text-red-700 hover:bg-red-50"
-                              onClick={() => handleDeleteUser(user.id)}
-                            >
-                              <Trash2 className="w-3.5 h-3.5 sm:mr-1" />
-                              <span className="hidden sm:inline text-xs">Delete</span>
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            <p>Delete this user permanently</p>
-                          </TooltipContent>
-                        </Tooltip>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -531,31 +515,14 @@ export function UserManagement() {
           />
         </CardContent>
 
-        {/* Password Confirmation Dialog */}
-        <PasswordConfirmationDialog
-          isOpen={passwordConfirmation.isOpen}
-          onClose={() =>
-            setPasswordConfirmation({ isOpen: false, action: null, userId: null })
-          }
-          onConfirm={() => {
-            if (passwordConfirmation.action === 'delete') {
-              confirmDeleteUser();
-            } else if (passwordConfirmation.action === 'edit') {
-              confirmToggleStatus();
-            }
-          }}
-          title={
-            passwordConfirmation.action === 'delete'
-              ? 'Confirm User Deletion'
-              : 'Confirm Status Change'
-          }
-          description={
-            passwordConfirmation.action === 'delete'
-              ? 'Enter your password to confirm deletion of this user'
-              : 'Enter your password to confirm changing this user\'s status'
-          }
-          actionType={passwordConfirmation.action || 'action'}
-        />
+      <PasswordConfirmationDialog
+        isOpen={passwordConfirmation.isOpen}
+        onClose={() => setPasswordConfirmation({ isOpen: false, action: null, userId: null })}
+        onConfirm={confirmToggleStatus}
+        title="Confirm Status Change"
+        description="Enter your password to confirm changing this user's status"
+        actionType="edit"
+      />
 
         {/* View User Details Dialog (Mobile View) */}
         <Dialog open={!!viewingUser} onOpenChange={(open) => !open && setViewingUser(null)}>

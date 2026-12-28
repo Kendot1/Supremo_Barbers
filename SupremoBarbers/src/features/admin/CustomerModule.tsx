@@ -13,6 +13,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from "../../components/ui/too
 import { toast } from "sonner";
 import { exportToCSV, formatDateForExport } from "../../utils/exportUtils";
 import { PasswordConfirmationDialog } from "../auth/PasswordConfirmationDialog";
+import { normalizeUserActiveStatus } from "../../utils/userActiveStatus";
 
 interface Customer {
   id: string;
@@ -27,6 +28,7 @@ interface Customer {
 export function CustomerModule() {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState("all");
+  const [customerSort, setCustomerSort] = useState<"name-asc" | "name-desc" | "visits-desc" | "booking-desc">("name-asc");
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [viewingCustomer, setViewingCustomer] = useState<any | null>(null);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -34,7 +36,7 @@ export function CustomerModule() {
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [passwordConfirmation, setPasswordConfirmation] = useState<{
     isOpen: boolean;
-    action: 'suspend' | 'edit' | 'delete' | null;
+    action: 'suspend' | 'edit' | null;
     customerId: string | null;
     customerName: string | null;
   }>({
@@ -60,7 +62,7 @@ export function CustomerModule() {
         contact: user.phone || 'N/A',
         totalVisits: 0,
         lastBookingDate: 'N/A',
-        status: (user.isActive ?? true) ? 'active' : 'inactive',
+        status: normalizeUserActiveStatus(user) ? 'active' : 'inactive',
       }));
 
       setCustomers(transformedCustomers);
@@ -82,7 +84,7 @@ export function CustomerModule() {
         contact: user.phone || 'N/A',
         totalVisits: 0,
         lastBookingDate: 'N/A',
-        status: (user.isActive ?? true) ? 'active' : 'inactive',
+        status: normalizeUserActiveStatus(user) ? 'active' : 'inactive',
       }));
       setCustomers(transformedCustomers);
     } catch (error) {
@@ -118,6 +120,19 @@ export function CustomerModule() {
 
     return matchesSearch && matchesStatus;
   });
+
+  const sortedCustomers = (filteredCustomers as Customer[])
+    .map((customer: Customer, index: number) => ({ customer, index }))
+    .sort((a: { customer: Customer; index: number }, b: { customer: Customer; index: number }) => {
+      const nameCompare = a.customer.name.localeCompare(b.customer.name, undefined, { sensitivity: "base" });
+      let comparison = 0;
+      if (customerSort === "name-asc") comparison = nameCompare;
+      else if (customerSort === "name-desc") comparison = -nameCompare;
+      else if (customerSort === "visits-desc") comparison = b.customer.totalVisits - a.customer.totalVisits;
+      else comparison = (Date.parse(b.customer.lastBookingDate) || 0) - (Date.parse(a.customer.lastBookingDate) || 0);
+      return comparison || a.index - b.index;
+    })
+    .map(({ customer }) => customer);
 
   const handleAddCustomer = async () => {
     if (!newCustomer.name || !newCustomer.email || !newCustomer.contact) {
@@ -219,15 +234,6 @@ export function CustomerModule() {
     }
   };
 
-  const handleDeleteCustomer = (customerId: string, customerName: string) => {
-    setPasswordConfirmation({
-      isOpen: true,
-      action: 'delete',
-      customerId,
-      customerName,
-    });
-  };
-
   const handleSuspendCustomer = (customerId: string, customerName: string) => {
     setPasswordConfirmation({
       isOpen: true,
@@ -238,59 +244,30 @@ export function CustomerModule() {
   };
 
   const confirmSuspendCustomer = async () => {
-    if (passwordConfirmation.customerId && passwordConfirmation.customerName) {
-      const targetId = passwordConfirmation.customerId;
-      const targetName = passwordConfirmation.customerName;
+    if (!passwordConfirmation.customerId || !passwordConfirmation.customerName) return;
+    const targetId = passwordConfirmation.customerId;
+    const targetName = passwordConfirmation.customerName;
+    const customer = customers.find((candidate: Customer) => candidate.id === targetId);
+    if (!customer) return;
 
-      const customer = customers.find(c => c.id === targetId);
-      if (!customer) return;
+    setPasswordConfirmation({ isOpen: false, action: null, customerId: null, customerName: null });
+    setCustomers((previousCustomers: Customer[]) => previousCustomers.map((customer: Customer) =>
+      customer.id === targetId ? { ...customer, status: customer.status === 'active' ? 'inactive' : 'active' } : customer
+    ));
 
-      // Optimistic UI Update
-      setPasswordConfirmation({ isOpen: false, action: null, customerId: null, customerName: null });
-      setCustomers(prev => prev.map(c => 
-        c.id === targetId ? { ...c, status: c.status === 'active' ? 'inactive' : 'active' } : c
-      ));
-
-      try {
-        // Toggle suspend/unsuspend
-        if (customer.status === 'active') {
-          await API.users.suspend(targetId);
-          toast.success(`Customer ${targetName} account suspended!`);
-        } else {
-          await API.users.unsuspend(targetId);
-          toast.success(`Customer ${targetName} account reactivated!`);
-        }
-
-        // Refetch customers silently
-        fetchCustomersSilently();
-      } catch (error) {
-        console.error('Error suspending/unsuspending customer:', error);
-        toast.error('Failed to update customer status');
-        fetchCustomersSilently(); // Revert on failure
+    try {
+      if (customer.status === 'active') {
+        await API.users.suspend(targetId);
+        toast.success(`Customer ${targetName} account suspended!`);
+      } else {
+        await API.users.unsuspend(targetId);
+        toast.success(`Customer ${targetName} account reactivated!`);
       }
-    }
-  };
-
-  const confirmDeleteCustomer = async () => {
-    if (passwordConfirmation.customerId && passwordConfirmation.customerName) {
-      const targetId = passwordConfirmation.customerId;
-      
-      // Optimistic set state
-      setPasswordConfirmation({ isOpen: false, action: null, customerId: null, customerName: null });
-      setCustomers(prev => prev.filter(c => c.id !== targetId));
-
-      try {
-        // Permanently delete customer from database
-        await API.users.delete(targetId);
-        toast.success(`Customer permanently deleted from database!`);
-
-        // Refetch customers silently
-        fetchCustomersSilently();
-      } catch (error) {
-        console.error('Error deleting customer:', error);
-        toast.error('Failed to delete customer from database');
-        fetchCustomersSilently(); // Revert on failure
-      }
+      fetchCustomersSilently();
+    } catch (error) {
+      console.error('Error suspending/unsuspending customer:', error);
+      toast.error('Failed to update customer status');
+      fetchCustomersSilently();
     }
   };
 
@@ -300,8 +277,8 @@ export function CustomerModule() {
       return;
     }
 
-    const exportData = filteredCustomers.map(customer => ({
-      'Customer ID': customer.id,
+    const headers = ['Name', 'Email', 'Contact', 'Total Visits', 'Last Booking Date', 'Status'];
+    const exportData = sortedCustomers.map(customer => ({
       'Name': customer.name,
       'Email': customer.email,
       'Contact': customer.contact,
@@ -309,9 +286,6 @@ export function CustomerModule() {
       'Last Booking Date': formatDateForExport(customer.lastBookingDate),
       'Status': customer.status.charAt(0).toUpperCase() + customer.status.slice(1),
     }));
-
-    const headers = ['Customer ID', 'Name', 'Email', 'Contact', 'Total Visits', 'Last Booking Date', 'Status'];
-
     exportToCSV(exportData, headers, 'supremo-barber-customers');
     toast.success(`Exported ${filteredCustomers.length} customers successfully!`);
   };
@@ -455,7 +429,7 @@ export function CustomerModule() {
                 className="pl-10 border-[#E8DCC8] text-sm"
               />
             </div>
-            <div className="flex gap-2 md:gap-3">
+            <div className="flex gap-2 md:gap-3 flex-col sm:flex-row">
               <Select value={filterStatus} onValueChange={setFilterStatus}>
                 <SelectTrigger className="w-full md:w-40 border-[#E8DCC8] text-sm">
                   <Filter className="w-4 h-4 mr-2" />
@@ -465,6 +439,17 @@ export function CustomerModule() {
                   <SelectItem value="all">All Status</SelectItem>
                   <SelectItem value="active">Active</SelectItem>
                   <SelectItem value="inactive">Inactive</SelectItem>
+                </SelectContent>
+              </Select>
+              <Select value={customerSort} onValueChange={setCustomerSort}>
+                <SelectTrigger aria-label="Sort customers" className="w-full md:w-44 border-[#E8DCC8] text-sm">
+                  <SelectValue placeholder="Sort by" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="name-asc">Name A–Z</SelectItem>
+                  <SelectItem value="name-desc">Name Z–A</SelectItem>
+                  <SelectItem value="visits-desc">Most visits</SelectItem>
+                  <SelectItem value="booking-desc">Recent booking</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -483,7 +468,7 @@ export function CustomerModule() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredCustomers.map((customer) => (
+                {sortedCustomers.map((customer) => (
                   <TableRow
                     key={customer.id}
                     className="hover:bg-[#FBF7EF] cursor-pointer"
@@ -546,22 +531,6 @@ export function CustomerModule() {
                           </TooltipTrigger>
                           <TooltipContent>
                             <p>{customer.status === 'active' ? 'Suspend this account' : 'Reactivate this account'}</p>
-                          </TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="text-[#E57373] hover:text-[#D32F2F] hover:bg-[#FBF7EF] h-8 w-8 sm:w-auto p-0 sm:px-2"
-                              onClick={() => handleDeleteCustomer(customer.id, customer.name)}
-                            >
-                              <Trash2 className="w-4 h-4 sm:mr-1" />
-                              <span className="hidden sm:inline text-xs">Delete</span>
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            <p>Delete customer permanently</p>
                           </TooltipContent>
                         </Tooltip>
                       </div>
@@ -637,43 +606,26 @@ export function CustomerModule() {
       {/* Password Confirmation Dialog */}
       <PasswordConfirmationDialog
         isOpen={passwordConfirmation.isOpen}
-        onClose={() =>
-          setPasswordConfirmation({ isOpen: false, action: null, customerId: null, customerName: null })
-        }
+        onClose={() => setPasswordConfirmation({ isOpen: false, action: null, customerId: null, customerName: null })}
         onConfirm={() => {
-          if (passwordConfirmation.action === 'suspend') {
-            confirmSuspendCustomer();
-          } else if (passwordConfirmation.action === 'edit') {
-            confirmEditCustomer();
-          } else if (passwordConfirmation.action === 'delete') {
-            confirmDeleteCustomer();
-          }
+          if (passwordConfirmation.action === 'suspend') confirmSuspendCustomer();
+          else if (passwordConfirmation.action === 'edit') confirmEditCustomer();
         }}
-        title={
-          passwordConfirmation.action === 'suspend'
-            ? (() => {
-              const customer = customers.find(c => c.id === passwordConfirmation.customerId);
-              return customer?.status === 'active'
-                ? 'Confirm Account Suspension'
-                : 'Confirm Account Reactivation';
-            })()
-            : passwordConfirmation.action === 'delete'
-              ? 'Confirm Customer Deletion'
-              : 'Confirm Customer Edit'
-        }
-        description={
-          passwordConfirmation.action === 'suspend'
-            ? (() => {
-              const customer = customers.find(c => c.id === passwordConfirmation.customerId);
-              return customer?.status === 'active'
-                ? `Enter your password to suspend ${passwordConfirmation.customerName}'s account`
-                : `Enter your password to reactivate ${passwordConfirmation.customerName}'s account`;
-            })()
-            : passwordConfirmation.action === 'delete'
-              ? `Enter your password to permanently delete ${passwordConfirmation.customerName} from the database`
-              : `Enter your password to edit ${passwordConfirmation.customerName}`
-        }
-        actionType={passwordConfirmation.action || 'action'}
+        title={passwordConfirmation.action === 'suspend'
+          ? (() => {
+            const customer = customers.find((candidate: Customer) => candidate.id === passwordConfirmation.customerId);
+            return customer?.status === 'active' ? 'Confirm Account Suspension' : 'Confirm Account Reactivation';
+          })()
+          : 'Confirm Customer Edit'}
+        description={passwordConfirmation.action === 'suspend'
+          ? (() => {
+            const customer = customers.find((candidate: Customer) => candidate.id === passwordConfirmation.customerId);
+            return customer?.status === 'active'
+              ? `Enter your password to suspend ${passwordConfirmation.customerName}'s account`
+              : `Enter your password to reactivate ${passwordConfirmation.customerName}'s account`;
+          })()
+          : `Enter your password to edit ${passwordConfirmation.customerName}`}
+        actionType={passwordConfirmation.action === 'suspend' ? 'suspend' : 'edit'}
       />
       {/* View Customer Details Dialog (Mobile View) */}
       <Dialog open={!!viewingCustomer} onOpenChange={(open) => !open && setViewingCustomer(null)}>

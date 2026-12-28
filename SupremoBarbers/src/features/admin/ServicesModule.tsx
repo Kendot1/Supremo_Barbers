@@ -481,8 +481,8 @@ export function ServicesModule({ user, onBookService }: ServicesModuleProps) {
       Price: formatCurrencyForExport(service.price),
       "Duration (minutes)": service.duration,
       Status: service.isActive ? "Active" : "Inactive",
-      "Created At": formatDateForExport(service.createdAt),
-      "Updated At": formatDateForExport(service.updatedAt),
+      'Created At': formatDateForExport(service.createdAt),
+      'Updated At': formatDateForExport(service.updatedAt),
     }));
 
     exportToCSV(

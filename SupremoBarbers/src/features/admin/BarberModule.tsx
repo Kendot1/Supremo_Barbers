@@ -41,6 +41,7 @@ interface BarberModuleProps {
 export function BarberModule({ appointments }: BarberModuleProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState("all");
+  const [barberSort, setBarberSort] = useState<"name-asc" | "name-desc" | "bookings-desc" | "rating-desc">("name-asc");
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [viewingBarber, setViewingBarber] = useState<any | null>(null);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -55,7 +56,7 @@ export function BarberModule({ appointments }: BarberModuleProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [passwordConfirmation, setPasswordConfirmation] = useState<{
     isOpen: boolean;
-    action: 'delete' | 'edit' | 'reset-password' | null;
+    action: 'edit' | 'reset-password' | null;
     barberId: string | null;
     barberName: string | null;
   }>({
@@ -77,7 +78,7 @@ export function BarberModule({ appointments }: BarberModuleProps) {
         const barbersData = await API.barbers.getAll();
 
         // Transform barbers data to match UI format and calculate stats from appointments
-        const transformedBarbers: Barber[] = barbersData.map(barber => {
+        const transformedBarbers: Barber[] = barbersData.map((barber, index) => {
           const barberAppointments = appointments.filter(apt => apt.barber === barber.name);
           const completedAppointments = barberAppointments.filter(apt => apt.status === 'completed');
 
@@ -88,16 +89,16 @@ export function BarberModule({ appointments }: BarberModuleProps) {
 
 
           // Calculate average rating from reviews or use default
-          const rating = barber.rating || 5.0;
+          // Rating is normalized below so valid zero ratings remain intact.
 
           return {
-            id: barber.user_id,
-            name: barber.name,
+            id: barber.user_id !== null && barber.user_id !== undefined && String(barber.user_id).trim() !== "" ? String(barber.user_id) : `barber-${index}`,
+            name: typeof barber.name === "string" && barber.name.trim() !== "" ? barber.name.trim() : "Unavailable barber",
             email: barber.email,
             phone: barber.phone,
             specialty: specialty,
             totalBookings: barberAppointments.length,
-            rating: rating,
+            rating: barber.rating !== null && barber.rating !== undefined && String(barber.rating).trim() !== "" && Number.isFinite(Number(barber.rating)) ? Number(barber.rating) : 5,
             status: 'active',
           };
         });
@@ -139,6 +140,32 @@ export function BarberModule({ appointments }: BarberModuleProps) {
 
     return matchesSearch && matchesStatus;
   });
+
+  const sortedBarbers = [...filteredBarbers]
+    .map((barber, index) => ({ barber, index }))
+    .sort((a, b) => {
+      const nameOrder = String(a.barber.name || "").localeCompare(String(b.barber.name || ""), undefined, { sensitivity: "base" });
+      const nameOrderExact = String(a.barber.name || "").localeCompare(String(b.barber.name || ""));
+      const bookingsA = Number(a.barber.totalBookings);
+      const bookingsB = Number(b.barber.totalBookings);
+      const safeBookingsA = Number.isFinite(bookingsA) ? bookingsA : 0;
+      const safeBookingsB = Number.isFinite(bookingsB) ? bookingsB : 0;
+      const ratingA = Number(a.barber.rating);
+      const ratingB = Number(b.barber.rating);
+      const safeRatingA = Number.isFinite(ratingA) ? ratingA : 0;
+      const safeRatingB = Number.isFinite(ratingB) ? ratingB : 0;
+      let comparison = 0;
+      if (barberSort === "name-asc") comparison = nameOrder || nameOrderExact;
+      else if (barberSort === "name-desc") comparison = -nameOrder || -nameOrderExact;
+      else if (barberSort === "bookings-desc") comparison = safeBookingsB - safeBookingsA || nameOrder || nameOrderExact;
+      else comparison = safeRatingB - safeRatingA || nameOrder || nameOrderExact;
+      return comparison || String(a.barber.id || "").localeCompare(String(b.barber.id || "")) || a.index - b.index;
+    })
+    .map(({ barber }) => barber);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterStatus, barberSort]);
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -285,20 +312,20 @@ export function BarberModule({ appointments }: BarberModuleProps) {
 
       // Refetch barbers
       const users = await API.barbers.getAll();
-      const transformedBarbers: Barber[] = users.map(user => {
+      const transformedBarbers: Barber[] = users.map((user, index) => {
         const barberAppointments = appointments.filter(apt => apt.barber === user.name);
         const specialty = Array.isArray(user.specialties) && user.specialties.length > 0
           ? user.specialties[0]
           : 'Barber Specialist';
 
         return {
-          id: user.user_id,
-          name: user.name,
+          id: user.user_id !== null && user.user_id !== undefined && String(user.user_id).trim() !== "" ? String(user.user_id) : `barber-${index}`,
+          name: typeof user.name === "string" && user.name.trim() !== "" ? user.name.trim() : "Unavailable barber",
           email: user.email,
           phone: user.phone,
           specialty: specialty,
           totalBookings: barberAppointments.length,
-          rating: user.rating || 5.0,
+          rating: user.rating !== null && user.rating !== undefined && String(user.rating).trim() !== "" && Number.isFinite(Number(user.rating)) ? Number(user.rating) : 5,
           status: 'active',
         };
       });
@@ -368,20 +395,20 @@ export function BarberModule({ appointments }: BarberModuleProps) {
 
       // Refetch barbers
       const users = await API.barbers.getAll();
-      const transformedBarbers: Barber[] = users.map(user => {
+      const transformedBarbers: Barber[] = users.map((user, index) => {
         const barberAppointments = appointments.filter(apt => apt.barber === user.name);
         const specialty = Array.isArray(user.specialties) && user.specialties.length > 0
           ? user.specialties[0]
           : 'Barber Specialist';
 
         return {
-          id: user.user_id,
-          name: user.name,
+          id: user.user_id !== null && user.user_id !== undefined && String(user.user_id).trim() !== "" ? String(user.user_id) : `barber-${index}`,
+          name: typeof user.name === "string" && user.name.trim() !== "" ? user.name.trim() : "Unavailable barber",
           email: user.email,
           phone: user.phone,
           specialty: specialty,
           totalBookings: barberAppointments.length,
-          rating: user.rating || 5.0,
+          rating: user.rating !== null && user.rating !== undefined && String(user.rating).trim() !== "" && Number.isFinite(Number(user.rating)) ? Number(user.rating) : 5,
           status: 'active',
         };
       });
@@ -389,59 +416,6 @@ export function BarberModule({ appointments }: BarberModuleProps) {
     } catch (error) {
       console.error('Error updating barber:', error);
       toast.error('Failed to update barber in database');
-    }
-  };
-
-  const handleDeleteBarber = (barberId: string, barberName: string) => {
-    setPasswordConfirmation({
-      isOpen: true,
-      action: 'delete',
-      barberId,
-      barberName,
-    });
-  };
-
-  const confirmDeleteBarber = async () => {
-    if (passwordConfirmation.barberId && passwordConfirmation.barberName) {
-      try {
-        // Find the barber record to get the actual barber table ID
-        const barbersData = await API.barbers.getAll();
-        const barberRecord = barbersData.find(b => b.user_id === passwordConfirmation.barberId);
-
-        if (barberRecord) {
-          // Delete barber record
-          await API.barbers.delete(barberRecord.id);
-        }
-
-        // Also delete user account
-        await API.users.delete(passwordConfirmation.barberId);
-
-        toast.success(`Deleted Successfully!`);
-
-        // Refetch barbers
-        const users = await API.barbers.getAll();
-        const transformedBarbers: Barber[] = users.map(user => {
-          const barberAppointments = appointments.filter(apt => apt.barber === user.name);
-          const specialty = Array.isArray(user.specialties) && user.specialties.length > 0
-            ? user.specialties[0]
-            : 'Barber Specialist';
-
-          return {
-            id: user.user_id,
-            name: user.name,
-            email: user.email,
-            phone: user.phone,
-            specialty: specialty,
-            totalBookings: barberAppointments.length,
-            rating: user.rating || 5.0,
-            status: 'active',
-          };
-        });
-        setBarbers(transformedBarbers);
-      } catch (error) {
-        console.error('Error deleting barber:', error);
-        toast.error('Failed to delete barber from database');
-      }
     }
   };
 
@@ -493,8 +467,8 @@ export function BarberModule({ appointments }: BarberModuleProps) {
       return;
     }
 
-    const exportData = filteredBarbers.map(barber => ({
-      'Barber ID': barber.id,
+    const headers = ['Name', 'Specialty', 'Email', 'Total Bookings', 'Rating', 'Status'];
+    const exportData = sortedBarbers.map(barber => ({
       'Name': barber.name,
       'Specialty': barber.specialty,
       'Email': barber.email || 'N/A',
@@ -503,14 +477,12 @@ export function BarberModule({ appointments }: BarberModuleProps) {
       'Status': barber.status.charAt(0).toUpperCase() + barber.status.slice(1).replace('-', ' '),
     }));
 
-    const headers = ['Barber ID', 'Name', 'Specialty', 'Schedule', 'Total Bookings', 'Rating', 'Status'];
-
     exportToCSV(exportData, headers, 'supremo-barber-staff');
     toast.success(`Exported ${filteredBarbers.length} barbers successfully!`);
   };
 
   const totalPages = Math.ceil(filteredBarbers.length / itemsPerPage);
-  const currentBarbers = filteredBarbers.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
+  const currentBarbers = sortedBarbers.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
   return (
     <div className="space-y-6">
@@ -718,18 +690,31 @@ export function BarberModule({ appointments }: BarberModuleProps) {
                     className="pl-10 border-[#E8DCC8] text-sm"
                   />
                 </div>
-                <Select value={filterStatus} onValueChange={setFilterStatus}>
-                  <SelectTrigger className="w-full md:w-48 border-[#E8DCC8] text-sm">
-                    <Filter className="w-4 h-4 mr-2" />
-                    <SelectValue placeholder="Filter by status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Status</SelectItem>
-                    <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="on-leave">On Leave</SelectItem>
-                    <SelectItem value="inactive">Inactive</SelectItem>
-                  </SelectContent>
-                </Select>
+                <div className="flex gap-2 md:gap-3 flex-col sm:flex-row">
+                  <Select value={filterStatus} onValueChange={setFilterStatus}>
+                    <SelectTrigger className="w-full md:w-48 border-[#E8DCC8] text-sm">
+                      <Filter className="w-4 h-4 mr-2" />
+                      <SelectValue placeholder="Filter by status" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Status</SelectItem>
+                      <SelectItem value="active">Active</SelectItem>
+                      <SelectItem value="on-leave">On Leave</SelectItem>
+                      <SelectItem value="inactive">Inactive</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Select value={barberSort} onValueChange={setBarberSort}>
+                    <SelectTrigger aria-label="Sort barbers" className="w-full md:w-48 border-[#E8DCC8] text-sm">
+                      <SelectValue placeholder="Sort by" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="name-asc">Name A–Z</SelectItem>
+                      <SelectItem value="name-desc">Name Z–A</SelectItem>
+                      <SelectItem value="bookings-desc">Most bookings</SelectItem>
+                      <SelectItem value="rating-desc">Highest rating</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
 
               <div className="rounded-md border border-[#E8DCC8] overflow-x-auto">
@@ -812,22 +797,6 @@ export function BarberModule({ appointments }: BarberModuleProps) {
                               </TooltipTrigger>
                               <TooltipContent>
                                 <p>Edit barber details</p>
-                              </TooltipContent>
-                            </Tooltip>
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="text-[#E57373] hover:text-[#D32F2F] hover:bg-[#FBF7EF] h-8 w-8 sm:w-auto p-0 sm:px-2"
-                                  onClick={() => handleDeleteBarber(barber.id, barber.name)}
-                                >
-                                  <Trash2 className="w-4 h-4 sm:mr-1" />
-                                  <span className="hidden sm:inline text-xs">Delete</span>
-                                </Button>
-                              </TooltipTrigger>
-                              <TooltipContent>
-                                <p>Remove barber permanently</p>
                               </TooltipContent>
                             </Tooltip>
                           </div>
@@ -1089,35 +1058,17 @@ export function BarberModule({ appointments }: BarberModuleProps) {
         </DialogContent>
       </Dialog>
 
-      {/* Password Confirmation Dialog */}
       <PasswordConfirmationDialog
         isOpen={passwordConfirmation.isOpen}
-        onClose={() =>
-          setPasswordConfirmation({ isOpen: false, action: null, barberId: null, barberName: null })
-        }
+        onClose={() => setPasswordConfirmation({ isOpen: false, action: null, barberId: null, barberName: null })}
         onConfirm={() => {
-          if (passwordConfirmation.action === 'delete') {
-            confirmDeleteBarber();
-          } else if (passwordConfirmation.action === 'edit') {
-            confirmEditBarber();
-          } else if (passwordConfirmation.action === 'reset-password') {
-            confirmResetPassword();
-          }
+          if (passwordConfirmation.action === 'edit') confirmEditBarber();
+          else if (passwordConfirmation.action === 'reset-password') confirmResetPassword();
         }}
-        title={
-          passwordConfirmation.action === 'delete'
-            ? 'Confirm Barber Deletion'
-            : passwordConfirmation.action === 'reset-password'
-              ? 'Confirm Password Reset'
-              : 'Confirm Barber Edit'
-        }
-        description={
-          passwordConfirmation.action === 'delete'
-            ? `Enter your password to confirm deletion of ${passwordConfirmation.barberName}`
-            : passwordConfirmation.action === 'reset-password'
-              ? `Enter your password to reset password for ${passwordConfirmation.barberName}`
-              : `Enter your password to edit ${passwordConfirmation.barberName}`
-        }
+        title={passwordConfirmation.action === 'reset-password' ? 'Confirm Password Reset' : 'Confirm Barber Edit'}
+        description={passwordConfirmation.action === 'reset-password'
+          ? `Enter your password to reset password for ${passwordConfirmation.barberName}`
+          : `Enter your password to edit ${passwordConfirmation.barberName}`}
         actionType={passwordConfirmation.action || 'action'}
       />
 

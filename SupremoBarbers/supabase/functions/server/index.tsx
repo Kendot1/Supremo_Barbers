@@ -24,6 +24,8 @@ import {
 import {
   ACTIVE_APPOINTMENT_STATUSES,
   hasMinimumNotice,
+  isAppointmentTimeAvailable,
+  validateAppointmentDateTime,
   isActiveAppointmentStatus,
   isSunday,
   isValidAppointmentStatusTransition,
@@ -31,6 +33,13 @@ import {
   parseTimeToMinutes,
   timeRangesOverlap,
 } from "./appointmentRules.ts";
+import {
+  canLoadAdminAiContext,
+  canLoadPersonalAiContext,
+  resolveAiChatAccess,
+} from "./aiChatAccess.ts";
+import { resolveRegistrationRole, normalizeRegistrationRole } from "./registrationRole.ts";
+
 // Temporarily disabled load balancing to debug
 // import {
 //   loadBalancer,
@@ -300,7 +309,8 @@ const PRIVILEGED_ROLES = new Set([
 
 function isPrivilegedRole(role?: string | null): boolean {
   if (!role) return false;
-  return PRIVILEGED_ROLES.has(role) || PRIVILEGED_ROLES.has(normalizeRole(role));
+  const normalizedRole = normalizeRegistrationRole(role);
+  return PRIVILEGED_ROLES.has(normalizedRole);
 }
 
 function getBearerToken(c: any): string | null {
@@ -384,7 +394,24 @@ function isPublicApiRequest(c: any): boolean {
 }
 
 app.use(`${API_PREFIX}/*`, async (c, next) => {
-  if (isPublicApiRequest(c)) return next();
+  if (isPublicApiRequest(c)) {
+    // Public FAQ chat may optionally receive a verified session. Do not make
+    // verification a requirement for public FAQ use.
+    if (
+      c.req.method.toUpperCase() === "POST" &&
+      new URL(c.req.url).pathname.endsWith("/api/ai-chat")
+    ) {
+      try {
+        const optionalUser = await getAuthenticatedRequestUser(c);
+        if (optionalUser) c.set("requestUser", optionalUser);
+      } catch (error) {
+        // Invalid/expired optional credentials must not turn public FAQ chat
+        // into an authentication failure.
+        console.warn("Optional AI-chat authentication failed");
+      }
+    }
+    return next();
+  }
 
   const requestUser = await getAuthenticatedRequestUser(c);
   if (!requestUser) {
@@ -478,24 +505,6 @@ function parseMoney(value: unknown): number | null {
   return Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
 
-function validateAppointmentDateTime(date: unknown, time: unknown): string | null {
-  if (typeof date !== "string" || !parseDateOnly(date)) {
-    return "A valid appointment date is required";
-  }
-  if (isSunday(date)) {
-    return "Appointments are not available on Sundays";
-  }
-  const daysUntil = Math.round(
-    (parseDateOnly(date)!.getTime() -
-      new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate()).getTime()) /
-      (24 * 60 * 60 * 1000),
-  );
-  if (daysUntil < 0) return "Appointments cannot be created in the past";
-  if (typeof time !== "string" || parseTimeToMinutes(time) === null) {
-    return "A valid appointment time is required";
-  }
-  return null;
-}
 
 async function findAppointmentConflicts(
   supabase: any,
@@ -549,8 +558,7 @@ function appointmentConflictResponse(conflicts: { id: string; time: string }[]):
 // Helper function to normalize role format (convert underscores to dashes for consistency)
 function normalizeRole(role: string): string {
   if (!role) return role;
-  // Convert super_admin to super-admin, etc.
-  return role.replace(/_/g, "-");
+  return normalizeRegistrationRole(role);
 }
 
 // Helper function to convert camelCase to snake_case
@@ -1253,37 +1261,44 @@ app.post(
         role: requestedRole,
       } = await c.req.json();
       console.log("📝 Registration attempt:", {
-        email,
-        username,
-        name,
-        role: requestedRole || "auto",
+        role: requestedRole ? "specified" : "customer-default",
       });
 
       const normalizedRequestedRole = requestedRole
-        ? normalizeRole(String(requestedRole).trim().toLowerCase())
+        ? normalizeRegistrationRole(String(requestedRole).trim().toLowerCase())
         : undefined;
-      const managedRoles = new Set(["customer", "barber", "staff", "admin"]);
-      if (normalizedRequestedRole && !managedRoles.has(normalizedRequestedRole)) {
+      const managedRoles = new Set(["customer", "barber", "staff", "admin", "super-admin"]);
+      if (!managedRoles.has(normalizedRequestedRole || "customer")) {
         return c.json(
           { success: false, error: "Unsupported account role" },
           400,
         );
       }
 
-      // Public registration may only create customers. Elevated roles can only
-      // be provisioned by an already authenticated administrator/staff member.
-      const requestingElevatedRole =
-        normalizedRequestedRole && normalizedRequestedRole !== "customer";
-      const requestUser = requestingElevatedRole
-        ? await getAuthenticatedRequestUser(c)
-        : null;
-      if (requestingElevatedRole && (!requestUser || !isPrivilegedRole(requestUser.role))) {
+      const requestUser = await getAuthenticatedRequestUser(c);
+      const supportedRequesterRoles = new Set(["customer", "barber", "staff", "admin", "super-admin"]);
+      const supportedRequesterRole = requestUser ? normalizeRegistrationRole(requestUser.role || "") : null;
+      if (supportedRequesterRole && !supportedRequesterRoles.has(supportedRequesterRole)) {
+        return c.json({ success: false, error: "Authenticated profile role is not supported" }, 403);
+      }
+      let effectiveRequestedRole: string;
+      try {
+        effectiveRequestedRole = resolveRegistrationRole({
+          requestedRole: normalizedRequestedRole,
+          authenticatedRole: requestUser?.role,
+        });
+      } catch (error) {
         return c.json(
-          { success: false, error: "Only administrators can create staff accounts" },
+          { success: false, error: error instanceof Error ? error.message : "Registration role is not permitted" },
           403,
         );
       }
-      const effectiveRequestedRole = normalizedRequestedRole;
+      if (effectiveRequestedRole !== "customer" && !isPrivilegedRole(requestUser?.role)) {
+        return c.json(
+          { success: false, error: "Only authorized operators can create staff accounts" },
+          403,
+        );
+      }
 
       const supabase = getAdminClient();
 
@@ -1321,10 +1336,7 @@ app.post(
       ]);
 
       if (existingUsername) {
-        console.log(
-          "❌ Registration attempt with existing username in database:",
-          username,
-        );
+        console.log("Registration attempt with duplicate username");
         return c.json(
           {
             success: false,
@@ -1337,10 +1349,7 @@ app.post(
       }
 
       if (existingUser) {
-        console.log(
-          "❌ Registration attempt with existing email in database:",
-          email,
-        );
+        console.log("Registration attempt with duplicate email");
         return c.json(
           {
             success: false,
@@ -1353,10 +1362,13 @@ app.post(
       }
 
       // Also check if user exists in Supabase Auth (they might have auth but no profile)
-      const { data: authUsers, error: authCheckError } =
-        await supabase.auth.admin.listUsers();
+      const { data: authUsers, error: authCheckError } = await supabase.auth.admin.listUsers();
+      if (authCheckError) {
+        console.error("Could not check whether an Auth account already exists");
+        return c.json({ success: false, error: "Registration is temporarily unavailable. Please try again." }, 503);
+      }
       const existingAuthUser = authUsers?.users?.find(
-        (u) => u.email === email,
+        (u) => u.email?.toLowerCase() === String(email).toLowerCase(),
       );
 
       if (existingAuthUser) {
@@ -1386,73 +1398,47 @@ app.post(
           );
         }
 
-        // User has auth but no profile - create the profile
-        console.log(
-          "🔧 Creating missing profile for existing auth user:",
-          existingAuthUser.id,
-        );
+        // Verify control of the existing Auth account before creating its profile.
+        const anonClient = getAnonClient();
+        const { data: sessionData, error: sessionError } =
+          await anonClient.auth.signInWithPassword({ email, password });
 
-        // Determine role
-        const { count: userCount } = await supabase
-          .from("users")
-          .select("id", { count: "exact", head: true });
-
-        const isFirstUser = (userCount ?? 0) === 0;
-        const userRole =
-          effectiveRequestedRole || (isFirstUser ? "admin" : "customer");
-
-        const { error: profileError } = await supabase
-          .from("users")
-          .insert({
-            id: existingAuthUser.id,
-            email,
-            username: username.toLowerCase(),
-            name,
-            phone: phone || null,
-            role: userRole,
-          });
-
-        if (profileError) {
-          console.error(
-            "❌ Failed to create profile for existing auth user:",
-            profileError,
-          );
+        if (sessionError || !sessionData.session || !sessionData.user || sessionData.user.id !== existingAuthUser.id) {
+          console.error("Existing Auth user password verification failed");
           return c.json(
-            {
-              success: false,
-              error:
-                "Failed to create user profile. Please contact support.",
-            },
+            { success: false, error: "Account exists but password verification failed. Please try logging in or reset your password." },
             400,
           );
         }
 
-        // Sign in to get token
-        console.log("🔑 Signing in existing user...");
-        const anonClient = getAnonClient();
-        const { data: sessionData, error: sessionError } =
-          await anonClient.auth.signInWithPassword({
-            email,
-            password,
-          });
-
-        if (sessionError) {
-          console.error(
-            "❌ Could not sign in. Password might be incorrect.",
-          );
+        const userRole = effectiveRequestedRole;
+        const { error: profileError } = await supabase.from("users").insert({
+          id: existingAuthUser.id,
+          email,
+          username: username.toLowerCase(),
+          name,
+          phone: phone || null,
+          role: userRole,
+        });
+        if (profileError) {
+          console.error("Failed to create profile for existing Auth user");
           return c.json(
-            {
-              success: false,
-              error:
-                "Account exists but password verification failed. Please try logging in or reset your password.",
-            },
+            { success: false, error: "Failed to create user profile. Please contact support." },
             400,
           );
+        }
+        const { data: verifiedProfile, error: verifiedProfileError } = await supabase
+          .from("users")
+          .select("id")
+          .eq("id", sessionData.user.id)
+          .maybeSingle();
+        if (verifiedProfileError || !verifiedProfile || verifiedProfile.id !== sessionData.user.id || verifiedProfile.id !== existingAuthUser.id) {
+          return c.json({ success: false, error: "Unable to establish the authenticated profile." }, 500);
         }
 
         const user = {
-          id: existingAuthUser.id,
-          email,
+          id: sessionData.user.id,
+          email: sessionData.user.email || email,
           username: username.toLowerCase(),
           name,
           phone: phone || "",
@@ -1471,25 +1457,7 @@ app.post(
         });
       }
 
-      // Determine user role for brand new user
-      let userRole: string;
-      if (effectiveRequestedRole) {
-        userRole = effectiveRequestedRole;
-        console.log("👤 Using requested role:", userRole);
-      } else {
-        const { count: userCount, error: countError } =
-          await supabase
-            .from("users")
-            .select("id", { count: "exact", head: true });
-
-        const isFirstUser = !countError && (userCount ?? 0) === 0;
-        userRole = isFirstUser ? "admin" : "customer";
-        console.log(
-          "👤 Auto-assigned role:",
-          userRole,
-          isFirstUser ? "(first user)" : "",
-        );
-      }
+      const userRole = effectiveRequestedRole;
 
       // Create user in auth
       console.log(
@@ -1504,10 +1472,7 @@ app.post(
         });
 
       if (authError) {
-        console.error(
-          "❌ Auth error during registration:",
-          authError,
-        );
+        console.error("Auth account creation failed during registration");
         // Handle specific error for email already exists
         if (
           authError.message.includes(
@@ -1550,17 +1515,9 @@ app.post(
         });
 
       if (profileError) {
-        console.error(
-          "❌ Profile creation error:",
-          profileError,
-        );
+        console.error("Registration profile creation failed after Auth user creation");
         return c.json(
-          {
-            success: false,
-            error:
-              "Failed to create user profile: " +
-              profileError.message,
-          },
+          { success: false, error: "Account creation could not be completed. Please use the sign-in flow or contact support." },
           400,
         );
       }
@@ -1577,17 +1534,16 @@ app.post(
         });
 
       if (sessionError) {
-        console.error(
-          "❌ Session creation error:",
-          sessionError,
-        );
-        console.error(
-          "⚠️ User was created but auto-login failed. User can still log in manually.",
-        );
+        console.error("Registration session creation failed after profile creation");
         return c.json(
-          { success: false, error: sessionError.message },
+          { success: false, error: "Account was created but sign-in failed. Please use the sign-in flow." },
           400,
         );
+      }
+
+      if (!sessionData.session || !sessionData.user || sessionData.user.id !== authData.user.id) {
+        console.error("New registration session did not match the created Auth account");
+        return c.json({ success: false, error: "Unable to establish the authenticated profile." }, 500);
       }
 
       console.log("✅ Session created successfully");
@@ -1605,12 +1561,15 @@ app.post(
         deviceRevocationTs: null,
       };
 
+      // Public registration never provisions administrators.
       console.log(
-        userRole === "admin"
-          ? "👑 First user registered as ADMIN"
-          : userRole === "barber"
-            ? "💈 Barber registered successfully"
-            : "👤 Customer registered successfully",
+        userRole === "barber"
+          ? "💈 Barber account provisioned successfully"
+          : userRole === "staff"
+            ? "🧰 Staff account provisioned successfully"
+            : userRole === "admin"
+              ? "🛡️ Admin account provisioned successfully"
+              : "👤 Customer registered successfully",
       );
 
       return c.json({
@@ -2551,13 +2510,7 @@ app.post(
   async (c) => {
     try {
       const { email, purpose } = await c.req.json();
-      console.log("📧 OTP request received:", {
-        email,
-        purpose,
-      });
-
       if (!email || !purpose) {
-        console.error("❌ Missing email or purpose");
         return c.json(
           {
             success: false,
@@ -2566,16 +2519,18 @@ app.post(
           400,
         );
       }
-
-      // Generate 6-digit OTP
+      if (purpose !== "signup" && purpose !== "login") {
+        return c.json(
+          { success: false, error: "Unsupported OTP purpose" },
+          400,
+        );
+      }
       const otp = Math.floor(
         100000 + Math.random() * 900000,
       ).toString();
       const token = crypto.randomUUID();
       const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
-      console.log("🔑 Generated OTP:", otp, "Token:", token);
 
-      // Store OTP in KV store
       const kv = getAdminClient();
       const { error: kvError } = await kv
         .from("kv_store_70e1fc66")
@@ -2893,7 +2848,7 @@ app.post(
       ).toString();
       const token = crypto.randomUUID();
       const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes
-      console.log("🔑 Generated OTP:", otp, "Token:", token);
+
 
       // Store OTP in KV store
       const { error: kvError } = await supabase
@@ -9703,21 +9658,12 @@ app.post("/make-server-70e1fc66/api/ai-chat", async (c) => {
     const body = await c.req.json();
     message = body.message || "";
 
-    // Handle both old format (userId, userRole) and new format (userContext)
-    if (body.userContext) {
-      userContext = body.userContext;
-      userId = userContext.userId;
-      userRole = userContext.userRole || "guest";
-      console.log("🤖 [AI CHAT] Using userContext:", {
-        userId,
-        userRole,
-        hasAppointments: !!userContext.appointments,
-      });
-    } else {
-      // Legacy format for backward compatibility
-      userId = body.userId;
-      userRole = body.userRole || "guest";
-    }
+    // The route is public for FAQ chat. Request JSON must never establish an
+    // identity or role. Only the auth middleware's verified user may do so.
+    const access = resolveAiChatAccess(getRequestUser(c));
+    userId = access.userId;
+    userRole = access.userRole;
+    userContext = {};
 
     conversationHistory = body.conversationHistory || [];
     console.log("🤖 [AI CHAT] Message:", message);
@@ -9744,7 +9690,7 @@ app.post("/make-server-70e1fc66/api/ai-chat", async (c) => {
 
     // Get current user's personal information (SECURE - only their own data)
     let currentUserInfo: any = null;
-    if (userId) {
+    if (access.allowPersonalContext && userId) {
       try {
         const { data: userData, error: userError } =
           await supabase
@@ -9810,7 +9756,7 @@ app.post("/make-server-70e1fc66/api/ai-chat", async (c) => {
         );
       }
 
-      // 2. Get barbers with full details from users table joined with barbers table
+      // 2. Get barbers with public details from users table joined with barbers table
       const { data: barbersData, error: barbersError } =
         await supabase
           .from("users")
@@ -9818,7 +9764,6 @@ app.post("/make-server-70e1fc66/api/ai-chat", async (c) => {
             `
             id,
             name,
-            phone,
             barbers!inner (
               id,
               specialties,
@@ -9844,7 +9789,6 @@ app.post("/make-server-70e1fc66/api/ai-chat", async (c) => {
           id: user.barbers[0]?.id,
           user_id: user.id,
           name: user.name,
-          phone: user.phone,
           specialties: user.barbers[0]?.specialties || [],
           rating: user.barbers[0]?.rating || 5.0,
           available_hours:
@@ -9874,43 +9818,16 @@ app.post("/make-server-70e1fc66/api/ai-chat", async (c) => {
         .toISOString()
         .split("T")[0];
 
-      // 4. Get today's appointments with detailed info for availability context
-      const { data: todayAppointments, error: apptError } =
-        await supabase
+      if (canLoadAdminAiContext(access)) {
+        // Admin-only aggregate and all-appointment/review context.
+        const { data: todayAppointments, error: apptError } = await supabase
           .from("appointments")
-          .select(
-            `
-            id,
-            date,
-            time,
-            status,
-            total_amount,
-            payment_status,
-            barber_id,
-            service_id,
-            users!appointments_customer_id_fkey (name),
-            services (name, duration)
-          `,
-          )
+          .select("id, date, time, status, total_amount, payment_status, barber_id, service_id, users!appointments_customer_id_fkey(name), services(name, duration)")
           .eq("date", today)
-          .in("status", [
-            "pending",
-            "confirmed",
-            "verified",
-            "upcoming",
-          ])
+          .in("status", ["pending", "confirmed", "verified", "upcoming"])
           .order("time");
-
-      if (apptError) {
-        console.error(
-          "❌ [AI CHAT] Appointments fetch error:",
-          apptError,
-        );
-      }
-
-      // Transform appointment data with barber and service names
-      context.todayAppointments = (todayAppointments || []).map(
-        (apt: any) => ({
+        if (apptError) console.error("❌ [AI CHAT] Appointments fetch error:", apptError);
+        context.todayAppointments = (todayAppointments || []).map((apt: any) => ({
           id: apt.id,
           date: apt.date,
           time: apt.time,
@@ -9922,117 +9839,53 @@ app.post("/make-server-70e1fc66/api/ai-chat", async (c) => {
           duration: apt.services?.duration || 30,
           total_amount: apt.total_amount,
           payment_status: apt.payment_status,
-        }),
-      );
+        }));
 
-      console.log(
-        "📅 [AI CHAT] Today's appointments:",
-        context.todayAppointments.length,
-      );
+        const nextWeek = new Date();
+        nextWeek.setDate(nextWeek.getDate() + 7);
+        const nextWeekDate = nextWeek.toISOString().split("T")[0];
+        const { data: upcomingAppointments, error: upcomingError } = await supabase
+          .from("appointments")
+          .select("date, time, barber_id, service_id, status")
+          .gte("date", today)
+          .lte("date", nextWeekDate)
+          .in("status", ["pending", "confirmed", "verified", "upcoming"])
+          .order("date")
+          .order("time");
+        if (upcomingError) console.error("❌ [AI CHAT] Upcoming appointments fetch error:", upcomingError);
+        context.upcomingAppointments = upcomingAppointments || [];
 
-      // 5. Get next 7 days appointments for better availability prediction
-      const nextWeek = new Date();
-      nextWeek.setDate(nextWeek.getDate() + 7);
-      const nextWeekDate = nextWeek.toISOString().split("T")[0];
-
-      const {
-        data: upcomingAppointments,
-        error: upcomingError,
-      } = await supabase
-        .from("appointments")
-        .select(
-          `
-            date,
-            time,
-            barber_id,
-            service_id,
-            status
-          `,
-        )
-        .gte("date", today)
-        .lte("date", nextWeekDate)
-        .in("status", [
-          "pending",
-          "confirmed",
-          "verified",
-          "upcoming",
-        ])
-        .order("date")
-        .order("time");
-
-      if (upcomingError) {
-        console.error(
-          "❌ [AI CHAT] Upcoming appointments fetch error:",
-          upcomingError,
-        );
-      }
-      context.upcomingAppointments = upcomingAppointments || [];
-      console.log(
-        "📅 [AI CHAT] Upcoming appointments (7 days):",
-        context.upcomingAppointments.length,
-      );
-
-      // 5. Get recent reviews/ratings (top 5 most recent)
-      const { data: reviews, error: reviewsError } =
-        await supabase
+        const { data: reviews, error: reviewsError } = await supabase
           .from("reviews")
-          .select(
-            "rating, comment, service_name, barber_name, created_at",
-          )
+          .select("rating, comment, service_name, barber_name, created_at")
           .order("created_at", { ascending: false })
           .limit(5);
+        if (reviewsError) console.error("❌ [AI CHAT] Reviews fetch error:", reviewsError);
+        context.recentReviews = reviews || [];
+        if (reviews?.length) {
+          context.averageRating = (reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length).toFixed(1);
+        }
 
-      if (reviewsError) {
-        console.error(
-          "❌ [AI CHAT] Reviews fetch error:",
-          reviewsError,
-        );
-      }
-      context.recentReviews = reviews || [];
-      console.log(
-        "⭐ [AI CHAT] Recent reviews:",
-        context.recentReviews.length,
-      );
-
-      // Calculate average rating
-      if (reviews && reviews.length > 0) {
-        const avgRating =
-          reviews.reduce((sum, r) => sum + r.rating, 0) /
-          reviews.length;
-        context.averageRating = avgRating.toFixed(1);
-      }
-
-      // Calculate most popular services from completed appointments
-      const { data: popularServicesData, error: popularError } =
-        await supabase
+        const { data: popularServicesData, error: popularError } = await supabase
           .from("appointments")
           .select("service_id, services(name)")
           .eq("status", "completed")
           .gte("created_at", firstDayOfMonth);
+        if (!popularError && popularServicesData) {
+          const serviceCounts: Record<string, number> = {};
+          popularServicesData.forEach((apt: any) => {
+            const serviceName = apt.services?.name;
+            if (serviceName) serviceCounts[serviceName] = (serviceCounts[serviceName] || 0) + 1;
+          });
+          context.popularServices = Object.entries(serviceCounts)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([name]) => name);
+            }
+            }
 
-      if (!popularError && popularServicesData) {
-        const serviceCounts: any = {};
-        popularServicesData.forEach((apt: any) => {
-          const serviceName = apt.services?.name;
-          if (serviceName) {
-            serviceCounts[serviceName] =
-              (serviceCounts[serviceName] || 0) + 1;
-          }
-        });
-
-        context.popularServices = Object.entries(serviceCounts)
-          .sort((a: any, b: any) => b[1] - a[1])
-          .slice(0, 3)
-          .map((entry: any) => entry[0]);
-
-        console.log(
-          "🔥 [AI CHAT] Popular services:",
-          context.popularServices,
-        );
-      }
-
-      // 6. CUSTOMER-SPECIFIC DATA
-      if (userRole === "customer" && userId) {
+            // 6. CUSTOMER-SPECIFIC DATA
+      if (canLoadPersonalAiContext(access, "customer") && userId) {
         // Get customer's recent appointments
         const { data: appointments, error: userApptError } =
           await supabase
@@ -10097,7 +9950,7 @@ app.post("/make-server-70e1fc66/api/ai-chat", async (c) => {
       }
 
       // 7. BARBER-SPECIFIC DATA
-      if (userRole === "barber" && userId) {
+      if (canLoadPersonalAiContext(access, "barber") && userId) {
         // First get the barber record to get the barber_id
         const { data: barberRecord, error: barberRecordError } =
           await supabase
@@ -10184,7 +10037,7 @@ app.post("/make-server-70e1fc66/api/ai-chat", async (c) => {
       }
 
       // 8. ADMIN-SPECIFIC DATA
-      if (userRole === "admin") {
+      if (access.allowAdminContext && userRole === "admin") {
         // Get total users by role
         const { data: allUsers } = await supabase
           .from("users")
@@ -10541,7 +10394,7 @@ PRIVACY & DATA PROTECTION:
 - Full Privacy Policy and Terms available on website`;
 
     // CUSTOMER-SPECIFIC CONTEXT
-    if (userRole === "customer") {
+    else if (canLoadPersonalAiContext(access, "customer") && userId) {
       systemPrompt += `\n\n=== YOU'RE HELPING A CUSTOMER ===\nFocus on: booking assistance, service recommendations, payment help, appointment status, cancellation policies.`;
 
       // Add current user's personal information (SECURE - only their own data)
@@ -10551,9 +10404,8 @@ PRIVACY & DATA PROTECTION:
         systemPrompt += `\n\nIMPORTANT: When the user asks "what's my name?", "what's my email?", "my phone number", or similar personal questions, provide this information. NEVER provide other users' personal information.`;
       }
 
-      // Use userContext appointments if provided (already filtered and formatted from frontend)
-      const customerAppointments =
-        userContext.appointments || context.userAppointments;
+      // Use only the server-fetched, user-scoped appointments.
+      const customerAppointments = context.userAppointments;
 
       if (customerAppointments?.length > 0) {
         systemPrompt += `\n\nTHIS CUSTOMER'S BOOKINGS:\n${customerAppointments
@@ -10600,7 +10452,7 @@ PRIVACY & DATA PROTECTION:
     }
 
     // BARBER-SPECIFIC CONTEXT
-    else if (userRole === "barber" && userId) {
+    else if (canLoadPersonalAiContext(access, "barber") && userId) {
       systemPrompt += `\n\n=== YOU'RE HELPING A BARBER ===\nFocus on: today's schedule, earnings updates, customer service tips, appointment management.`;
 
       // Add current barber's personal information
@@ -10608,9 +10460,8 @@ PRIVACY & DATA PROTECTION:
         systemPrompt += `\n\nYOUR PERSONAL INFORMATION (You can ask about this):\n- Full Name: ${currentUserInfo.name}\n- Email: ${currentUserInfo.email}\n- Username: ${currentUserInfo.username || "Not set"}\n- Phone: ${currentUserInfo.phone || "Not provided"}\n- Account Type: ${currentUserInfo.role}\n- Member Since: ${currentUserInfo.memberSince}`;
       }
 
-      // Use userContext appointments if provided (already filtered for this barber)
-      const barberAppointments =
-        userContext.appointments || context.barberTodaySchedule;
+      // Use only the server-fetched, barber-scoped schedule.
+      const barberAppointments = context.barberTodaySchedule;
 
       // Get today's date
       const today = new Date().toISOString().split("T")[0];
@@ -10635,7 +10486,7 @@ PRIVACY & DATA PROTECTION:
     }
 
     // ADMIN-SPECIFIC CONTEXT
-    else if (userRole === "admin") {
+    else if (canLoadAdminAiContext(access)) {
       systemPrompt += `\n\n=== YOU'RE HELPING AN ADMIN ===\nFocus on: business analytics, revenue reports, user management, system insights, performance metrics.`;
 
       // Add current admin's personal information
@@ -10682,6 +10533,8 @@ PRIVACY & DATA PROTECTION:
         userRole,
         context,
         currentUserInfo,
+        access.allowPersonalContext,
+        access.allowAdminContext,
       );
       return c.json({
         success: true,
@@ -10917,6 +10770,8 @@ PRIVACY & DATA PROTECTION:
           userRole,
           context,
           currentUserInfo,
+          access.allowPersonalContext,
+          access.allowAdminContext,
         );
         aiResult = {
           success: true,
@@ -10943,6 +10798,9 @@ PRIVACY & DATA PROTECTION:
         message,
         userRole,
         context,
+        currentUserInfo,
+        access.allowPersonalContext,
+        access.allowAdminContext,
       );
 
       return c.json({
@@ -11002,6 +10860,9 @@ PRIVACY & DATA PROTECTION:
       message,
       userRole,
       context,
+      currentUserInfo,
+      access.allowPersonalContext,
+      access.allowAdminContext,
     );
     return c.json({
       success: true,
@@ -11235,7 +11096,18 @@ function generateAIFallback(
   userRole: string,
   context: any,
   currentUserInfo?: any,
+  allowPersonalContext = false,
+  allowAdminContext = false,
 ): string {
+  const access = resolveAiChatAccess(
+    allowPersonalContext && userRole === "customer"
+      ? { id: "verified-context", role: "customer" }
+      : allowPersonalContext && userRole === "barber"
+        ? { id: "verified-context", role: "barber" }
+        : allowAdminContext
+          ? { id: "verified-context", role: "admin" }
+          : null,
+  );
   const lower = message.toLowerCase();
 
   // DEBUG: Log what we received
@@ -11265,7 +11137,7 @@ function generateAIFallback(
     (keyword) => lower.includes(keyword),
   );
 
-  if (isPersonalInfoQuery && currentUserInfo) {
+  if (allowPersonalContext && isPersonalInfoQuery && currentUserInfo) {
     let response = "📋 Your Account Information:\n\n";
     response += `👤 Name: ${currentUserInfo.name}\n`;
     response += `📧 Email: ${currentUserInfo.email}\n`;
@@ -11334,7 +11206,7 @@ function generateAIFallback(
 
   // Check for today's schedule (barber-specific)
   if (
-    userRole === "barber" &&
+    canLoadPersonalAiContext(access, "barber") &&
     (searchText.includes("today") ||
       searchText.includes("schedule") ||
       searchText.includes("ngayon"))
@@ -11354,7 +11226,7 @@ function generateAIFallback(
 
   // Check for earnings (barber-specific)
   if (
-    userRole === "barber" &&
+    canLoadPersonalAiContext(access, "barber") &&
     (lower.includes("earning") ||
       lower.includes("income") ||
       lower.includes("salary"))
@@ -11367,7 +11239,7 @@ function generateAIFallback(
 
   // Check for analytics (admin-specific)
   if (
-    userRole === "admin" &&
+    canLoadAdminAiContext(access) &&
     (searchText.includes("revenue") ||
       searchText.includes("analytic") ||
       searchText.includes("report"))

@@ -17,6 +17,7 @@ import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, Command
 import { toast } from "sonner";
 import type { Appointment, User as UserType } from "../../types/domain";
 import { exportToCSV, formatDateForExport, formatCurrencyForExport } from "../../utils/exportUtils";
+import { parseDateOnly } from "../../utils/appointmentRules";
 import { PasswordConfirmationDialog } from "../auth/PasswordConfirmationDialog";
 import API from "../../services/api.service";
 import { createNotification, logAppointmentCancelledByAdmin, logAppointmentStatusUpdate } from "../../services/audit-notification.service";
@@ -25,6 +26,21 @@ import { createNotification, logAppointmentCancelledByAdmin, logAppointmentStatu
 const parseLocalDate = (dateString: string): Date => {
   const [year, month, day] = dateString.split('-').map(Number);
   return new Date(year, month - 1, day);
+};
+
+const timeToMinutes = (timeStr: string | null | undefined): number => {
+  if (!timeStr || typeof timeStr !== "string") return Number.NaN;
+  const [time, period] = timeStr.trim().split(/\s+/);
+  if (!time) return Number.NaN;
+  const [hours, minutes] = time.split(":").map(Number);
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes) || minutes < 0 || minutes > 59) return Number.NaN;
+  if (typeof period === "string" && period !== "AM" && period !== "PM") return Number.NaN;
+  if (period && (hours < 1 || hours > 12)) return Number.NaN;
+  if (!period && (hours < 0 || hours > 23)) return Number.NaN;
+  let totalHours = hours;
+  if (period === "PM" && hours !== 12) totalHours += 12;
+  else if (period === "AM" && hours === 12) totalHours = 0;
+  return totalHours * 60 + minutes;
 };
 
 // Available time slots for the appointment editor
@@ -75,6 +91,7 @@ export function BookingReservationModule({ appointments, onUpdateAppointments, o
   const [searchQuery, setSearchQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState("all");
   const [filterBarber, setFilterBarber] = useState("all");
+  const [appointmentSort, setAppointmentSort] = useState<"date-asc" | "date-desc">("date-asc");
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [selectedBooking, setSelectedBooking] = useState<Appointment | null>(null);
   const [editFormData, setEditFormData] = useState<EditFormData>({
@@ -175,8 +192,24 @@ export function BookingReservationModule({ appointments, onUpdateAppointments, o
     return matchesSearch && matchesStatus && matchesBarber;
   });
 
-  const totalPages = Math.ceil(filteredBookings.length / itemsPerPage);
-  const paginatedBookings = filteredBookings.slice(
+  const sortedBookings = [...filteredBookings].sort((a, b) => {
+    const dateA = a.date && parseDateOnly(a.date) ? a.date : "";
+    const dateB = b.date && parseDateOnly(b.date) ? b.date : "";
+    const dateOrder = dateA.localeCompare(dateB);
+    const timeA = timeToMinutes(a.time || "");
+    const timeB = timeToMinutes(b.time || "");
+    const timeOrder = Number.isFinite(timeA) && Number.isFinite(timeB) ? timeA - timeB : 0;
+    const dateTimeOrder = dateOrder || timeOrder;
+    if (dateTimeOrder !== 0) return appointmentSort === "date-asc" ? dateTimeOrder : -dateTimeOrder;
+    return (a.id || "").localeCompare(b.id || "");
+  });
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterStatus, filterBarber, appointmentSort]);
+
+  const totalPages = Math.ceil(sortedBookings.length / itemsPerPage);
+  const paginatedBookings = sortedBookings.slice(
     (currentPage - 1) * itemsPerPage,
     currentPage * itemsPerPage
   );
@@ -543,16 +576,6 @@ export function BookingReservationModule({ appointments, onUpdateAppointments, o
 
   // ========== ADD BOOKING (Admin Auto-Verify) ==========
 
-  // Helper to convert time string to minutes since midnight (handles AM/PM format)
-  const timeToMinutes = (timeStr: string): number => {
-    const [time, period] = timeStr.split(" ");
-    const [hours, minutes] = time.split(":").map(Number);
-    let totalHours = hours;
-    if (period === "PM" && hours !== 12) totalHours += 12;
-    else if (period === "AM" && hours === 12) totalHours = 0;
-    return totalHours * 60 + minutes;
-  };
-
   // Check if a time slot is taken for a given barber & date
   const isAddTimeSlotTaken = (time: string): boolean => {
     if (!addFormData.barber_id || !addFormData.date || !addFormData.service_id) return false;
@@ -699,9 +722,9 @@ export function BookingReservationModule({ appointments, onUpdateAppointments, o
       return;
     }
 
-    const exportData = filteredBookings.map(booking => ({
-      'Booking ID': booking.id,
-      'Customer ID': booking.userId,
+    const headers = ['Customer', 'Barber', 'Service', 'Date', 'Time', 'Price', 'Status', 'Payment Status', 'Created At'];
+    const exportData = sortedBookings.map(booking => ({
+      'Customer': booking.customerName || 'Unavailable customer',
       'Barber': booking.barber,
       'Service': booking.service,
       'Date': formatDateForExport(booking.date),
@@ -711,8 +734,6 @@ export function BookingReservationModule({ appointments, onUpdateAppointments, o
       'Payment Status': booking.paymentStatus || 'N/A',
       'Created At': booking.createdAt ? formatDateForExport(booking.createdAt) : 'N/A',
     }));
-
-    const headers = ['Booking ID', 'Customer ID', 'Barber', 'Service', 'Date', 'Time', 'Price', 'Status', 'Payment Status', 'Created At'];
 
     exportToCSV(exportData, headers, 'supremo-barber-bookings');
     toast.success(`Exported ${filteredBookings.length} bookings successfully!`);
@@ -839,14 +860,22 @@ export function BookingReservationModule({ appointments, onUpdateAppointments, o
                   <SelectItem value="rejected">Rejected</SelectItem>
                 </SelectContent>
               </Select>
+              <Select value={appointmentSort} onValueChange={setAppointmentSort}>
+                <SelectTrigger aria-label="Sort appointments" className="w-full md:w-44 border-[#E8DCC8]">
+                  <SelectValue placeholder="Sort by date" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="date-asc">Date: earliest first</SelectItem>
+                  <SelectItem value="date-desc">Date: latest first</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
           <div className="rounded-md border border-[#E8DCC8] overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow className="bg-[#FBF7EF]">
-                  <TableHead className="text-[#5C4A3A]">ID</TableHead>
-                  <TableHead className="text-[#5C4A3A] hidden lg:table-cell">Customer</TableHead>
+                  <TableHead className="text-[#5C4A3A]">Customer</TableHead>
                   <TableHead className="text-[#5C4A3A] hidden md:table-cell">Barber</TableHead>
                   <TableHead className="text-[#5C4A3A]">Date</TableHead>
                   <TableHead className="text-[#5C4A3A] hidden sm:table-cell">Time</TableHead>
@@ -871,8 +900,7 @@ export function BookingReservationModule({ appointments, onUpdateAppointments, o
                         }
                       }}
                     >
-                      <TableCell className="text-[#5C4A3A] text-[10px] md:text-xs max-w-[60px] md:max-w-none truncate">{booking.id}</TableCell>
-                      <TableCell className="text-[#5C4A3A] text-xs hidden lg:table-cell">{booking.customerName || booking.userId}</TableCell>
+                      <TableCell className="text-[#5C4A3A] text-xs">{booking.customerName || 'Unavailable customer'}</TableCell>
                       <TableCell className="text-[#87765E] text-xs hidden md:table-cell">{booking.barber}</TableCell>
                       <TableCell className="text-[#87765E] text-[10px] md:text-sm whitespace-nowrap">
                         {parseLocalDate(booking.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
@@ -1051,19 +1079,12 @@ export function BookingReservationModule({ appointments, onUpdateAppointments, o
           </DialogHeader>
           {selectedBooking && (
             <div className="grid gap-4 py-4">
-              {/* Read-only Info */}
               <div className="grid grid-cols-2 gap-3">
                 <div className="p-3 rounded-lg bg-[#FBF7EF] border border-[#E8DCC8]">
-                  <p className="text-xs text-[#87765E] mb-0.5">Booking ID</p>
-                  <p className="text-sm text-[#5C4A3A] font-medium truncate">{selectedBooking.id.slice(0, 12)}...</p>
-                </div>
-                <div className="p-3 rounded-lg bg-[#FBF7EF] border border-[#E8DCC8]">
                   <p className="text-xs text-[#87765E] mb-0.5">Customer</p>
-                  <p className="text-sm text-[#5C4A3A] font-medium truncate">{selectedBooking.customerName || selectedBooking.userId}</p>
+                  <p className="text-sm text-[#5C4A3A] font-medium truncate">{selectedBooking.customerName || 'Unavailable customer'}</p>
                 </div>
               </div>
-
-              {/* Service Dropdown - already booked services are disabled */}
               <div className="grid gap-2">
                 <Label htmlFor="edit-service" className="text-[#5C4A3A] font-medium">Service</Label>
                 {(() => {
@@ -1366,23 +1387,17 @@ export function BookingReservationModule({ appointments, onUpdateAppointments, o
           </DialogHeader>
           {viewBooking && (
             <div className="space-y-4 py-2">
-              {/* Status Badge */}
-              <div className="flex justify-between items-center">
-                <Badge variant="outline" className={`${getStatusConfig(viewBooking.status).color} text-sm px-3 py-1`}>
-                  {(() => { const Icon = getStatusConfig(viewBooking.status).icon; return <Icon className="w-3.5 h-3.5 mr-1.5" />; })()}
-                  {viewBooking.status.charAt(0).toUpperCase() + viewBooking.status.slice(1)}
-                </Badge>
-                <span className="text-xs text-[#87765E]">ID: {viewBooking.id.slice(0, 8)}...</span>
-              </div>
-
-              {/* Customer & Barber */}
+              <Badge variant="outline" className={`${getStatusConfig(viewBooking.status).color} text-sm px-3 py-1`}>
+                {(() => { const Icon = getStatusConfig(viewBooking.status).icon; return <Icon className="w-3.5 h-3.5 mr-1.5" />; })()}
+                {viewBooking.status.charAt(0).toUpperCase() + viewBooking.status.slice(1)}
+              </Badge>
               <div className="grid grid-cols-2 gap-3">
                 <div className="p-3 rounded-lg bg-[#FBF7EF] border border-[#E8DCC8]">
                   <div className="flex items-center gap-2 mb-1">
                     <User className="w-3.5 h-3.5 text-[#DB9D47]" />
                     <span className="text-xs text-[#87765E]">Customer</span>
                   </div>
-                  <p className="text-sm text-[#5C4A3A] font-medium">{viewBooking.customerName || viewBooking.userId}</p>
+                  <p className="text-sm text-[#5C4A3A] font-medium">{viewBooking.customerName || 'Unavailable customer'}</p>
                 </div>
                 <div className="p-3 rounded-lg bg-[#FBF7EF] border border-[#E8DCC8]">
                   <div className="flex items-center gap-2 mb-1">

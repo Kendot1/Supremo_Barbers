@@ -346,7 +346,6 @@ export function ServiceManagement() {
     try {
       // Prepare data for export
       const exportData = filteredServices.map(service => ({
-        'Service ID': service.id,
         'Service Name': service.name,
         'Description': service.description,
         'Category': service.category,
@@ -355,7 +354,7 @@ export function ServiceManagement() {
         'Status': service.isActive ? 'Active' : 'Inactive',
       }));
 
-      const headers = ['Service ID', 'Service Name', 'Description', 'Category', 'Price (₱)', 'Duration (minutes)', 'Status'];
+      const headers = ['Service Name', 'Description', 'Category', 'Price (₱)', 'Duration (minutes)', 'Status'];
 
       exportToCSV(exportData, headers, 'supremo-barber-services');
       toast.success(`Exported ${filteredServices.length} service(s) to CSV`);

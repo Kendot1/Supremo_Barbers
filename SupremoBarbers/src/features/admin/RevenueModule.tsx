@@ -62,6 +62,7 @@ import type { Appointment } from "../../types/domain";
 import { toast } from "sonner";
 import { exportToCSV, formatDateForExport, formatCurrencyForExport } from "../../utils/exportUtils";
 import { Pagination } from "../../components/ui/pagination";
+import { sortRevenueRows } from "../../utils/revenueExportSorting";
 import API from "../../services/api.service";
 
 // Utility function to parse date string without timezone issues
@@ -455,11 +456,17 @@ export function RevenueModule({
     return matchesSearch && matchesBarber && matchesPrice;
   });
 
+  const sortedTransactions = sortRevenueRows(filteredTransactions);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterBarber, filterPriceRange, timeFilter]);
+
   // Calculate pagination
   const indexOfLastItem = currentPage * itemsPerPage;
   const indexOfFirstItem = indexOfLastItem - itemsPerPage;
-  const currentTransactions = filteredTransactions.slice(indexOfFirstItem, indexOfLastItem);
-  const totalPages = Math.ceil(filteredTransactions.length / itemsPerPage);
+  const currentTransactions = sortedTransactions.slice(indexOfFirstItem, indexOfLastItem);
+  const totalPages = Math.ceil(sortedTransactions.length / itemsPerPage);
 
   const handleExportRevenue = () => {
     if (filteredTransactions.length === 0) {
@@ -467,8 +474,8 @@ export function RevenueModule({
       return;
     }
 
-    const exportData = filteredTransactions.map((txn) => ({
-      "Transaction ID": txn.id,
+    const headers = ["Service", "Barber", "Date", "Amount"];
+    const exportData = sortedTransactions.map((txn) => ({
       Service: txn.serviceName,
       Barber: txn.barber,
       Date: formatDateForExport(txn.date),
@@ -482,21 +489,11 @@ export function RevenueModule({
 
     // Add summary row
     exportData.push({
-      "Transaction ID": "",
       Service: "",
       Barber: "TOTAL",
       Date: "",
       Amount: formatCurrencyForExport(totalRevenue),
     } as any);
-
-    const headers = [
-      "Transaction ID",
-      "Service",
-      "Barber",
-      "Date",
-      "Amount",
-    ];
-
     exportToCSV(exportData, headers, "supremo-barber-revenue");
     toast.success(
       `Exported ${filteredTransactions.length} transactions successfully!`,
@@ -795,9 +792,6 @@ export function RevenueModule({
             <Table>
               <TableHeader>
                 <TableRow className="bg-[#FBF7EF]">
-                  <TableHead className="text-[#5C4A3A] hidden lg:table-cell">
-                    ID
-                  </TableHead>
                   <TableHead className="text-[#5C4A3A]">
                     Service
                   </TableHead>
@@ -816,7 +810,7 @@ export function RevenueModule({
                 {currentTransactions.length === 0 ? (
                   <TableRow>
                     <TableCell
-                      colSpan={5}
+                      colSpan={4}
                       className="text-center text-[#87765E] py-8"
                     >
                       No transactions found
@@ -833,9 +827,6 @@ export function RevenueModule({
                         }
                       }}
                     >
-                      <TableCell className="font-mono text-xs text-[#87765E] hidden lg:table-cell">
-                        {txn.id.slice(0, 8)}
-                      </TableCell>
                       <TableCell className="text-[#5C4A3A] text-xs sm:text-sm">
                         {txn.serviceName}
                       </TableCell>
@@ -899,10 +890,6 @@ export function RevenueModule({
           
           {selectedTransaction && (
             <div className="space-y-4 py-4">
-              <div className="grid grid-cols-3 gap-2 border-b border-[#E8DCC8] pb-3">
-                <span className="text-[#87765E] text-sm">Transaction ID</span>
-                <span className="col-span-2 text-[#5C4A3A] font-mono text-sm font-medium">{selectedTransaction.id}</span>
-              </div>
               <div className="grid grid-cols-3 gap-2 border-b border-[#E8DCC8] pb-3">
                 <span className="text-[#87765E] text-sm">Service</span>
                 <span className="col-span-2 text-[#5C4A3A] text-sm font-medium">{selectedTransaction.serviceName}</span>

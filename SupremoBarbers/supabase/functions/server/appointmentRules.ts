@@ -41,14 +41,19 @@ export function parseDateOnly(value: string | Date | null | undefined): Date | n
 
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return null;
-    return new Date(value.getFullYear(), value.getMonth(), value.getDate());
+    const parsed = new Date(0);
+    parsed.setFullYear(value.getFullYear(), value.getMonth(), value.getDate());
+    parsed.setHours(0, 0, 0, 0);
+    return parsed;
   }
 
   const match = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) return null;
 
   const [, year, month, day] = match;
-  const parsed = new Date(Number(year), Number(month) - 1, Number(day));
+  const parsed = new Date(0);
+  parsed.setFullYear(Number(year), Number(month) - 1, Number(day));
+  parsed.setHours(0, 0, 0, 0);
   if (
     parsed.getFullYear() !== Number(year) ||
     parsed.getMonth() !== Number(month) - 1 ||
@@ -113,6 +118,48 @@ export function parseTimeToMinutes(value: string | null | undefined): number | n
   }
 
   return hours * 60 + minutes;
+}
+
+export function isAppointmentTimeAvailable(
+  date: string,
+  time: string,
+  timeZone: string,
+  now: Date = new Date(),
+): boolean {
+  const normalizedDate = typeof date === "string" ? date.trim() : "";
+  const appointmentDate = parseDateOnly(normalizedDate);
+  const appointmentMinutes = parseTimeToMinutes(time);
+  if (!appointmentDate || appointmentMinutes === null || Number.isNaN(now.getTime())) return false;
+
+  try {
+    const local = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(now);
+    const part = (type: string) => local.find((item) => item.type === type)?.value;
+    const today = `${part("year")}-${part("month")}-${part("day")}`;
+    if (normalizedDate > today) return true;
+    if (normalizedDate < today) return false;
+    const currentMinutes = Number(part("hour")) * 60 + Number(part("minute"));
+    return appointmentMinutes > currentMinutes;
+  } catch {
+    return false;
+  }
+}
+
+export function validateAppointmentDateTime(date: unknown, time: unknown, now: Date = new Date()): string | null {
+  if (typeof date !== "string" || !parseDateOnly(date)) return "A valid appointment date is required";
+  if (isSunday(date)) return "Appointments are not available on Sundays";
+  if (typeof time !== "string" || parseTimeToMinutes(time) === null) return "A valid appointment time is required";
+  if (!isAppointmentTimeAvailable(date, time, "Asia/Manila", now)) {
+    return "Appointments must be booked for a future time in Asia/Manila";
+  }
+  return null;
 }
 
 export function timeRangesOverlap(

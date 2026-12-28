@@ -16,6 +16,8 @@ import {
 import { Search, Activity, Download, FileText, FileSpreadsheet, TrendingUp, AlertTriangle, CheckCircle, XCircle } from 'lucide-react';
 import { toast } from 'sonner@2.0.3';
 import { exportToCSV } from '../../utils/exportUtils';
+import { sortAuditLogs } from '../../utils/auditLogSorting';
+import { matchesAuditStatus } from '../../utils/auditLogStatus';
 import { Pagination } from '../../components/ui/pagination';
 import { usePagination } from '../../hooks/usePagination';
 
@@ -49,7 +51,9 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [logsPerPage, setLogsPerPage] = useState(10);
 
@@ -59,10 +63,11 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
       setIsLoading(true);
       const data = await API.auditLogs.getAll();
       setLogs(data);
+      setLoadError(false);
     } catch (error) {
       console.error('❌ Error fetching audit logs:', error);
-      // Silently handle - backend might not be running or tables don't exist yet
       setLogs([]);
+      setLoadError(true);
     } finally {
       setIsLoading(false);
     }
@@ -101,9 +106,15 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
       (log.action?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
       (description?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
       (log.entityType?.toLowerCase() || '').includes(searchTerm.toLowerCase());
-    const matchesStatus = filterStatus === 'all' || log.status === filterStatus;
+    const matchesStatus = matchesAuditStatus(log.status, filterStatus);
     return matchesSearch && matchesStatus;
   });
+
+  const sortedLogs = sortAuditLogs(filteredLogs, sortDirection);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, filterStatus, sortDirection]);
 
   const getStatusBadgeVariant = (status: string) => {
     switch (status) {
@@ -127,21 +138,16 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
 
 
   const handleExportCSV = () => {
-    const exportData = filteredLogs.map(log => ({
-      'Log ID': log.id,
+    const headers = ['Timestamp', 'User', 'Role', 'Action', 'Entity Type', 'Description', 'Status'];
+    const exportData = sortedLogs.map(log => ({
       'Timestamp': new Date(log.createdAt).toLocaleString(),
-      'User': log.userName || log.userId,
-      'Email': log.userEmail || '',
-      'Role': log.userRole,
+      'User': log.userName || 'Unavailable actor',
+      'Role': log.userRole || 'Unknown',
       'Action': log.action,
-      'Entity Type': log.entityType,
-      'Entity ID': log.entityId,
+      'Entity Type': log.entityType || '',
       'Description': getDescription(log),
       'Status': log.status.charAt(0).toUpperCase() + log.status.slice(1),
-      'IP Address': log.ipAddress || '',
     }));
-
-    const headers = ['Log ID', 'Timestamp', 'User', 'Email', 'Role', 'Action', 'Entity Type', 'Entity ID', 'Description', 'Status', 'IP Address'];
 
     exportToCSV(exportData, headers, 'supremo-barber-audit-logs');
     toast.success(`Exported ${filteredLogs.length} audit logs successfully!`);
@@ -151,12 +157,12 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
   const totalLogs = logs.length;
   const successLogs = logs.filter(l => l.status === 'success').length;
   const pendingLogs = logs.filter(l => l.status === 'warning').length;
-  const failedLogs = logs.filter(l => l.status === 'error').length;
+  const failedLogs = logs.filter((log: AuditLog) => matchesAuditStatus(log.status, 'error')).length;
 
   // Get current logs to display
   const indexOfLastLog = currentPage * logsPerPage;
   const indexOfFirstLog = indexOfLastLog - logsPerPage;
-  const currentLogs = filteredLogs.slice(indexOfFirstLog, indexOfLastLog);
+  const currentLogs = sortedLogs.slice(indexOfFirstLog, indexOfLastLog);
 
   return (
     <div className="space-y-6">
@@ -248,8 +254,7 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
                 <SelectItem value="all">All Statuses</SelectItem>
                 <SelectItem value="success">Success</SelectItem>
                 <SelectItem value="warning">Warning</SelectItem>
-                <SelectItem value="pending">Pending</SelectItem>
-                <SelectItem value="failed">Failed</SelectItem>
+                <SelectItem value="error">Failed</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -264,7 +269,16 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
             <Table>
               <TableHeader>
                 <TableRow className="bg-[#FBF7EF] hover:bg-[#FBF7EF]">
-                  <TableHead className="text-[#5C4A3A]">Timestamp</TableHead>
+                  <TableHead className="text-[#5C4A3A]">
+                    <Button
+                      variant="ghost"
+                      className="h-auto p-0 font-medium text-[#5C4A3A] hover:bg-transparent"
+                      onClick={() => setSortDirection((current: 'asc' | 'desc') => current === 'desc' ? 'asc' : 'desc')}
+                      aria-label={`Sort audit logs ${sortDirection === 'desc' ? 'oldest first' : 'newest first'}`}
+                    >
+                      Timestamp {sortDirection === 'desc' ? '↓' : '↑'}
+                    </Button>
+                  </TableHead>
                   <TableHead className="text-[#5C4A3A] hidden md:table-cell">User</TableHead>
                   <TableHead className="text-[#5C4A3A]">Action</TableHead>
                   <TableHead className="text-[#5C4A3A] hidden lg:table-cell">Details</TableHead>
@@ -304,10 +318,10 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
 
           {/* Pagination */}
           <Pagination
-            totalItems={filteredLogs.length}
+            totalItems={sortedLogs.length}
             itemsPerPage={logsPerPage}
             currentPage={currentPage}
-            totalPages={Math.ceil(filteredLogs.length / logsPerPage)}
+            totalPages={Math.max(1, Math.ceil(sortedLogs.length / logsPerPage))}
             onPageChange={setCurrentPage}
             onItemsPerPageChange={(newSize) => {
               setLogsPerPage(newSize);
@@ -323,7 +337,12 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
           )}
 
           {/* Empty State */}
-          {!isLoading && logs.length === 0 && (
+          {!isLoading && loadError && (
+            <div role="alert" className="text-center py-8 text-red-700">
+              Could not load audit logs. Try refreshing this section.
+            </div>
+          )}
+          {!isLoading && !loadError && logs.length === 0 && (
             <div className="text-center py-8 text-[#87765E]">
               <Activity className="w-12 h-12 mx-auto mb-4 text-[#E8DCC8]" />
               <p>No audit logs available.</p>

@@ -24,7 +24,7 @@ const EDGE_FUNCTIONS_URL = `${SUPABASE_URL}/functions/v1/make-server-70e1fc66/ap
 const API_BASE_URL = EDGE_FUNCTIONS_URL; // Use Supabase Edge Functions
 
 // Use Supabase backend (set to false to use local backend)
-const USE_LOCAL_BACKEND = false; // Using Supabase for all operations including notifications
+const USE_LOCAL_BACKEND = Boolean((import.meta as ImportMeta & { env?: { VITE_USE_LOCAL_BACKEND?: string } }).env?.VITE_USE_LOCAL_BACKEND === 'true');
 
 
 
@@ -433,7 +433,7 @@ const API = {
     suspend: async (id: string) => {
       apiCache.invalidate('users:all');
       if (USE_LOCAL_BACKEND) {
-        return LocalBackend.users.update(id, { isActive: false });
+        return LocalBackend.users.update(id, { isActive: false, is_active: false });
       }
       return apiCall<User>(
         `/users/${id}`,
@@ -451,7 +451,7 @@ const API = {
     unsuspend: async (id: string) => {
       apiCache.invalidate('users:all');
       if (USE_LOCAL_BACKEND) {
-        return LocalBackend.users.update(id, { isActive: true });
+        return LocalBackend.users.update(id, { isActive: true, is_active: true });
       }
       return apiCall<User>(
         `/users/${id}`,

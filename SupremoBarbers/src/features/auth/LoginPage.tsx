@@ -1224,16 +1224,8 @@ export function LoginPage({
         response.user.email
       );
 
-      // Show role-specific success message
-      const isFirstUser = response.user.role === "admin";
-      if (isFirstUser) {
-        toast.success(
-          "🎉 Registration successful! You are now the ADMIN!",
-          { duration: 5000 },
-        );
-      } else {
-        toast.success("✅ Registration successful! Welcome!");
-      }
+      // Show registration success without implying signup grants admin access.
+      toast.success("✅ Registration successful! Welcome!");
 
       onLogin(response.user);
     } catch (error) {

@@ -2,37 +2,20 @@
  * Utility functions for exporting data to CSV format
  */
 
-/**
- * Convert data array to CSV format
- */
+/** Convert data array to CSV format. */
 export function convertToCSV(data: any[], headers: string[]): string {
   if (data.length === 0) return '';
-  
-  // Create header row
-  const headerRow = headers.join(',');
-  
-  // Create data rows
-  const dataRows = data.map(row => {
-    return headers.map(header => {
-      const value = row[header];
-      
-      // Handle different data types
-      if (value === null || value === undefined) return '';
-      
-      // Escape commas and quotes in strings
-      if (typeof value === 'string') {
-        // Escape quotes and wrap in quotes if contains comma, quote, or newline
-        if (value.includes(',') || value.includes('"') || value.includes('\n')) {
-          return `"${value.replace(/"/g, '""')}"`;
-        }
-        return value;
-      }
-      
-      return value.toString();
-    }).join(',');
-  });
-  
-  return [headerRow, ...dataRows].join('\n');
+  const encode = (value: unknown): string => {
+    if (value === null || value === undefined) return '""';
+    const raw = String(value);
+    const dangerousPrefix = /^[\s\p{Cf}\p{Z}\u0000-\u001f\u007f-\u009f]*[=+@-]/u.test(raw)
+          || /[\s\p{Cf}\p{Z}\u0000-\u001f\u007f-\u009f][\s\p{Cf}\p{Z}\u0000-\u001f\u007f-\u009f]*[=+@-]/u.test(raw);
+    const safe = dangerousPrefix ? `'${raw}` : raw;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
+  return [headers, ...data.map((row) => headers.map((header) => row[header]))]
+    .map((row) => row.map(encode).join(","))
+    .join("\n");
 }
 
 /**
@@ -52,7 +35,7 @@ export function downloadCSV(csvContent: string, filename: string): void {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
 
