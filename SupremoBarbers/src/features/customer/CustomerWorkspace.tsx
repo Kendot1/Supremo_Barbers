@@ -22,6 +22,8 @@ import type { Appointment, Notification, User } from "../../types/domain";
 import API from "../../services/api.service";
 import { favoriteEvents } from "../../utils/favoriteEvents";
 import { isActiveAppointmentStatus } from "../../utils/appointmentRules";
+import { appointmentDateLabel, appointmentTimeLabel, upcomingManilaAppointments } from "../../utils/appointmentSchedule";
+import { useManilaAppointmentClock } from "../../hooks/useManilaAppointmentClock";
 import {
   MetricTile,
   RoleShell,
@@ -60,12 +62,6 @@ const navItems: RoleNavItem[] = [
   { id: "profile", label: "Profile", description: "Account details", icon: UserCircle, group: "Account" },
 ];
 
-const dateLabel = (value: string) => {
-  const [year, month, day] = value.split("-").map(Number);
-  const date = new Date(year, (month || 1) - 1, day || 1);
-  return date.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
-};
-
 export function CustomerWorkspace({
   user,
   onLogout,
@@ -93,11 +89,10 @@ export function CustomerWorkspace({
     () => appointments.filter((appointment) => appointment.userId === user.id || appointment.customer_id === user.id),
     [appointments, user.id],
   );
+  const clock = useManilaAppointmentClock();
   const upcomingAppointments = useMemo(
-    () => userAppointments
-      .filter((appointment) => isActiveAppointmentStatus(appointment.status))
-      .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`)),
-    [userAppointments],
+    () => upcomingManilaAppointments(userAppointments, new Date(clock)),
+    [userAppointments, clock],
   );
   const nextAppointment = upcomingAppointments[0];
   const pendingPayments = userAppointments.filter((appointment) => isActiveAppointmentStatus(appointment.status) && (appointment.paymentStatus || appointment.payment_status) === "pending").length;
@@ -316,14 +311,14 @@ function CustomerOverview({
           {nextAppointment ? (
             <div className="grid gap-6 px-5 py-7 sm:grid-cols-[1fr_auto] sm:px-7">
               <div>
-                <div className="flex flex-wrap items-center gap-2"><StatusPill status={nextAppointment.status} /><span className="text-sm text-text-tertiary">{dateLabel(nextAppointment.date)}</span></div>
+                <div className="flex flex-wrap items-center gap-2"><StatusPill status={nextAppointment.status} /><span className="text-sm text-text-tertiary">{appointmentDateLabel(nextAppointment, true)}</span></div>
                 <h4 className="mt-4 font-display text-3xl tracking-[-0.04em] text-text-primary">{nextAppointment.service || nextAppointment.service_name}</h4>
-                <div className="mt-4 grid gap-3 text-sm text-text-secondary sm:grid-cols-2"><span className="flex items-center gap-2"><Clock3 className="h-4 w-4 text-accent-gold/90" />{nextAppointment.time || nextAppointment.appointment_time}</span><span className="flex items-center gap-2"><Scissors className="h-4 w-4 text-accent-gold/90" />with {nextAppointment.barber || nextAppointment.barber_name}</span></div>
+                <div className="mt-4 grid gap-3 text-sm text-text-secondary sm:grid-cols-2"><span className="flex items-center gap-2"><Clock3 className="h-4 w-4 text-accent-gold/90" />{appointmentTimeLabel(nextAppointment)}</span><span className="flex items-center gap-2"><Scissors className="h-4 w-4 text-accent-gold/90" />with {nextAppointment.barber || nextAppointment.barber_name}</span></div>
               </div>
               <div className="flex flex-col justify-end rounded-2xl bg-surface-sunken p-4 sm:min-w-[150px]"><span className="text-xs font-bold uppercase tracking-[0.16em] text-text-tertiary">Visit total</span><span className="mt-2 font-display text-2xl text-text-primary">₱{Number(nextAppointment.price || nextAppointment.total_amount || 0).toLocaleString("en-PH")}</span><span className="mt-1 text-xs text-text-tertiary">Payment details in booking</span></div>
             </div>
           ) : (
-            <div className="px-5 py-12 text-center sm:px-7"><CalendarDays className="mx-auto h-10 w-10 text-accent-gold/90" aria-hidden="true" /><h4 className="mt-4 font-display text-2xl text-text-primary">Your calendar is open.</h4><p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-text-secondary">Choose a service and we will guide you through the rest.</p><button type="button" onClick={onBook} className="mt-5 rounded-xl bg-surface-sidebar px-4 py-2.5 text-sm font-bold text-text-on-sidebar">Start a booking</button></div>
+            <div className="px-5 py-12 text-center sm:px-7"><CalendarDays className="mx-auto h-10 w-10 text-accent-gold/90" aria-hidden="true" /><h4 className="mt-4 font-display text-2xl text-text-primary">No upcoming visit.</h4><p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-text-secondary">View your appointments to manage existing bookings, or start a new visit.</p><button type="button" onClick={onBook} className="mt-5 rounded-xl bg-surface-sidebar px-4 py-2.5 text-sm font-bold text-text-on-sidebar">Start a booking</button></div>
           )}
         </Surface>
 

@@ -28,6 +28,8 @@ import { SystemSettings } from "./SystemSettings";
 import { UserManagement } from "./UserManagement";
 import type { Appointment, Notification, User } from "../../types/domain";
 import { isActiveAppointmentStatus } from "../../utils/appointmentRules";
+import { appointmentsOnManilaDay, appointmentTimeLabel, manilaTodayKey, sortAppointmentsChronologically } from "../../utils/appointmentSchedule";
+import { useManilaAppointmentClock } from "../../hooks/useManilaAppointmentClock";
 import {
   MetricTile,
   RoleShell,
@@ -64,11 +66,6 @@ const navItems: RoleNavItem[] = [
   { id: "logs", label: "Audit trail", description: "Accountability", icon: Activity, group: "System" },
 ];
 
-const today = () => {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-};
-
 export function AdminWorkspace({
   user,
   onLogout,
@@ -83,13 +80,12 @@ export function AdminWorkspace({
   onAddNotification,
 }: AdminWorkspaceProps) {
   const [activeSection, setActiveSection] = useState("overview");
-  const currentDay = today();
+  const clock = useManilaAppointmentClock();
+  const currentDay = manilaTodayKey(new Date(clock)) ?? "Date unverified";
   const activeBookings = appointments.filter((appointment) => isActiveAppointmentStatus(appointment.status));
   const todayAppointments = useMemo(
-    () => appointments
-      .filter((appointment) => (appointment.date || appointment.appointment_date) === currentDay)
-      .sort((a, b) => `${a.time || a.appointment_time || ""}`.localeCompare(`${b.time || b.appointment_time || ""}`)),
-    [appointments, currentDay],
+    () => appointmentsOnManilaDay(appointments, new Date(clock)),
+    [appointments, clock],
   );
   const pendingPayments = appointments.filter((appointment) => (appointment.paymentStatus || appointment.payment_status) === "pending" && isActiveAppointmentStatus(appointment.status));
   const currentMonth = new Date().getMonth();
@@ -100,7 +96,7 @@ export function AdminWorkspace({
     return date.getMonth() === currentMonth && date.getFullYear() === currentYear;
   }).reduce((sum, appointment) => sum + Number(appointment.price || appointment.total_amount || 0), 0);
 
-  const attention = useMemo(() => [...pendingPayments].sort((a, b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`)).slice(0, 5), [pendingPayments]);
+  const attention = useMemo(() => sortAppointmentsChronologically(pendingPayments).slice(0, 5), [pendingPayments]);
   const sparklineVisits = useMemo(() => {
     const days: number[] = [0, 0, 0, 0, 0, 0, 0];
     const now = new Date();
@@ -170,7 +166,7 @@ export function AdminWorkspace({
             <div className="relative overflow-hidden rounded-[1.75rem] bg-surface-hero px-6 py-8 text-text-on-dark shadow-[0_25px_60px_rgb(36_29_24/18%)] sm:px-9 sm:py-10">
               <div className="relative z-10 max-w-2xl"><p className="mb-3 text-[0.68rem] font-bold uppercase tracking-[0.22em] text-accent-gold">{currentDay}</p><h2 className="font-display text-4xl leading-[0.96] tracking-[-0.05em] sm:text-6xl">Run a sharper day.</h2><p className="mt-5 max-w-lg text-sm leading-7 text-text-on-dark-muted sm:text-base">Start with what needs attention, then move through the schedule without losing the bigger picture.</p><div className="mt-7 flex flex-wrap gap-3"><button type="button" onClick={() => setActiveSection("payments")} className="rounded-xl bg-accent-gold px-4 py-3 text-sm font-bold text-text-primary hover:bg-accent-gold-hover">Review payment queue ({pendingPayments.length})</button><button type="button" onClick={() => setActiveSection("bookings")} className="rounded-xl border border-border-sidebar/60 px-4 py-3 text-sm font-bold text-text-on-dark hover:bg-border-sidebar-hover">Open schedule</button></div></div><div className="absolute -right-16 -top-24 h-80 w-80 rounded-full border-[40px] border-accent-gold/15" aria-hidden="true" /><div className="absolute -bottom-24 right-16 h-60 w-60 rounded-full bg-[#a9562d]/20 blur-3xl" aria-hidden="true" />
             </div>
-            <Surface className="p-5 sm:p-7"><div className="flex items-center justify-between"><div><p className="mb-1 text-[0.65rem] font-bold uppercase tracking-[0.2em] text-accent-rust">Today at the shop</p><h3 className="font-display text-2xl tracking-[-0.04em] text-text-primary">Chair flow</h3></div><span className="rounded-full bg-accent-sage/15 px-2.5 py-1 text-xs font-bold text-accent-sage">{todayAppointments.length} visits</span></div><div className="mt-6 space-y-3">{todayAppointments.slice(0, 4).map((appointment) => <div key={appointment.id} className="flex items-center gap-3 rounded-2xl bg-surface-sunken p-3"><span className="w-16 text-xs font-bold text-accent-rust">{appointment.time}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold text-text-primary/80">{appointment.customerName || appointment.customer_name || "Customer"}</p><p className="truncate text-xs text-text-tertiary">{appointment.service || appointment.service_name} · {appointment.barber || appointment.barber_name}</p></div><StatusPill status={appointment.status} /></div>)}{todayAppointments.length === 0 && <div className="rounded-2xl border border-dashed border-border-default/80 px-4 py-8 text-center text-sm text-text-tertiary"><CalendarDays className="mx-auto mb-2 h-7 w-7 text-accent-gold/90" aria-hidden="true" />No appointments scheduled today.</div>}</div><button type="button" onClick={() => setActiveSection("bookings")} className="mt-5 inline-flex items-center gap-2 text-sm font-bold text-accent-rust">View full schedule <ArrowRight className="h-4 w-4" aria-hidden="true" /></button></Surface>
+            <Surface className="p-5 sm:p-7"><div className="flex items-center justify-between"><div><p className="mb-1 text-[0.65rem] font-bold uppercase tracking-[0.2em] text-accent-rust">Today at the shop</p><h3 className="font-display text-2xl tracking-[-0.04em] text-text-primary">Chair flow</h3></div><span className="rounded-full bg-accent-sage/15 px-2.5 py-1 text-xs font-bold text-accent-sage">{todayAppointments.length} visits</span></div><div className="mt-6 space-y-3">{todayAppointments.slice(0, 4).map((appointment) => <div key={appointment.id} className="flex items-center gap-3 rounded-2xl bg-surface-sunken p-3"><span className="w-16 text-xs font-bold text-accent-rust">{appointmentTimeLabel(appointment)}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-bold text-text-primary/80">{appointment.customerName || appointment.customer_name || "Customer"}</p><p className="truncate text-xs text-text-tertiary">{appointment.service || appointment.service_name} · {appointment.barber || appointment.barber_name}</p></div><StatusPill status={appointment.status} /></div>)}{todayAppointments.length === 0 && <div className="rounded-2xl border border-dashed border-border-default/80 px-4 py-8 text-center text-sm text-text-tertiary"><CalendarDays className="mx-auto mb-2 h-7 w-7 text-accent-gold/90" aria-hidden="true" />No appointments scheduled today.</div>}</div><button type="button" onClick={() => setActiveSection("bookings")} className="mt-5 inline-flex items-center gap-2 text-sm font-bold text-accent-rust">View full schedule <ArrowRight className="h-4 w-4" aria-hidden="true" /></button></Surface>
           </section>
 
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><MetricTile label="Today's visits" value={String(todayAppointments.length)} detail="Every chair on the floor" accent="sage" sparkline={sparklineVisits} /><MetricTile label="Active bookings" value={String(activeBookings.length)} detail="Not yet closed" accent="gold" /><MetricTile label="Payment queue" value={String(pendingPayments.length)} detail="Proofs to verify" accent="rust" /><MetricTile label="This month" value={`₱${monthlyRevenue.toLocaleString("en-PH")}`} detail="Completed service revenue" accent="ink" /></div>
