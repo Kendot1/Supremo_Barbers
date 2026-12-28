@@ -44,6 +44,12 @@ interface CacheStats {
 // ENHANCED API CACHE CLASS
 // ============================================
 
+// Exact identity-sensitive/API catalogue key families used here. Even
+// anonymous-capable catalogue requests can carry an authenticated bearer.
+function retiredApiCacheKey(key: string): boolean {
+  return /^(?:appointments|users|user|favorites|analytics|barbers|services)(?:$|[:?])/.test(key);
+}
+
 class APICache {
   private cache: Map<string, CacheEntry<any>> = new Map();
   private defaultTTL: number = 5 * 60 * 1000; // 5 minutes default
@@ -65,7 +71,7 @@ class APICache {
   };
 
   constructor() {
-    // Load persisted cache on initialization
+    this.retirePersistedApiEntries();
     this.loadPersistedCache();
 
     // Cleanup expired entries every 5 minutes
@@ -81,6 +87,10 @@ class APICache {
    * @returns Cached data or null if not found/expired
    */
   get<T>(key: string): T | null {
+    if (retiredApiCacheKey(key)) {
+      this.invalidate(key);
+      return null;
+    }
     const entry = this.cache.get(key);
 
     if (!entry) {
@@ -112,6 +122,10 @@ class APICache {
    * @param config - Configuration (ttl, tags, persist)
    */
   set<T>(key: string, data: T, config?: number | CacheConfig): void {
+    if (retiredApiCacheKey(key)) {
+      this.invalidate(key);
+      return;
+    }
     const now = Date.now();
 
     // Support legacy API: set(key, data, ttl)
@@ -165,6 +179,10 @@ class APICache {
    * @param key - Cache key
    */
   has(key: string): boolean {
+    if (retiredApiCacheKey(key)) {
+      this.invalidate(key);
+      return false;
+    }
     const entry = this.cache.get(key);
     if (!entry) return false;
 
@@ -281,7 +299,7 @@ class APICache {
 
       for (const [key, entry] of this.cache.entries()) {
         // Only persist entries marked for persistence and not expired
-        if (entry.persist && Date.now() < entry.expiresAt) {
+        if (!retiredApiCacheKey(key) && entry.persist && Date.now() < entry.expiresAt) {
           localStorage.setItem(`cache:${key}`, JSON.stringify(entry));
           persistedKeys.push(key);
         }
@@ -297,6 +315,7 @@ class APICache {
    * Persist single entry
    */
   private persistEntry(key: string, entry: CacheEntry<any>): void {
+    if (retiredApiCacheKey(key)) return;
     try {
       localStorage.setItem(`cache:${key}`, JSON.stringify(entry));
 
@@ -312,15 +331,40 @@ class APICache {
   }
 
   /**
+   * Retire known cache keys only. A malformed index must not cause broad
+   * storage enumeration/clearing. Unindexed old entries may remain on disk,
+   * but are never read through these guarded cache paths.
+   */
+  private retirePersistedApiEntries(): void {
+    try {
+      for (const key of ['users:all', 'appointments:all', 'appointments', 'barbers:all', 'services:all']) {
+        localStorage.removeItem(`cache:${key}`);
+      }
+      const keys: unknown = JSON.parse(localStorage.getItem('cache:keys') || '[]');
+      if (!Array.isArray(keys) || !keys.every(key => typeof key === 'string')) return;
+      const retained: string[] = [];
+      for (const key of keys) {
+        if (retiredApiCacheKey(key)) localStorage.removeItem(`cache:${key}`);
+        else retained.push(key);
+      }
+      if (retained.length !== keys.length) localStorage.setItem('cache:keys', JSON.stringify(retained));
+    } catch {
+      // Cleanup best effort; read/write guards are independent.
+    }
+  }
+
+  /**
    * Load persisted cache from localStorage
    */
   private loadPersistedCache(): void {
     try {
-      const keys = JSON.parse(localStorage.getItem('cache:keys') || '[]');
+      const keys: unknown = JSON.parse(localStorage.getItem('cache:keys') || '[]');
+      if (!Array.isArray(keys) || !keys.every(key => typeof key === 'string')) return;
       const now = Date.now();
       let loaded = 0;
 
       for (const key of keys) {
+        if (retiredApiCacheKey(key)) continue;
         const entryStr = localStorage.getItem(`cache:${key}`);
         if (entryStr) {
           const entry = JSON.parse(entryStr);
@@ -393,7 +437,8 @@ export async function cachedAPICall<T>(
   fetchFn: () => Promise<T>,
   ttl?: number | CacheConfig
 ): Promise<T> {
-  // Check cache first
+  // A late fetch on these known families must never revive a shared cache.
+  if (retiredApiCacheKey(key)) return fetchFn();
   const cached = apiCache.get<T>(key);
   if (cached !== null) {
 
@@ -423,7 +468,7 @@ export const DataCache = {
       apiCache.set('appointments:all', data, {
         ttl: apiCache.TTL.MEDIUM,
         tags: ['appointments'],
-        persist: true,
+        persist: false,
       }),
     getByUser: (userId: string) =>
       apiCache.get<any[]>(`appointments:user:${userId}`),
@@ -431,7 +476,7 @@ export const DataCache = {
       apiCache.set(`appointments:user:${userId}`, data, {
         ttl: apiCache.TTL.MEDIUM,
         tags: ['appointments', `user:${userId}`],
-        persist: true,
+        persist: false,
       }),
     invalidate: () => apiCache.invalidateByTag('appointments'),
   },
@@ -443,14 +488,14 @@ export const DataCache = {
       apiCache.set('users:all', data, {
         ttl: apiCache.TTL.LONG,
         tags: ['users'],
-        persist: true,
+        persist: false,
       }),
     getById: (id: string) => apiCache.get<any>(`user:${id}`),
     setById: (id: string, data: any) =>
       apiCache.set(`user:${id}`, data, {
         ttl: apiCache.TTL.LONG,
         tags: ['users', `user:${id}`],
-        persist: true,
+        persist: false,
       }),
     invalidate: () => apiCache.invalidateByTag('users'),
   },
@@ -462,7 +507,7 @@ export const DataCache = {
       apiCache.set('services:all', data, {
         ttl: apiCache.TTL.HOUR,
         tags: ['services'],
-        persist: true,
+        persist: false,
       }),
     invalidate: () => apiCache.invalidateByTag('services'),
   },

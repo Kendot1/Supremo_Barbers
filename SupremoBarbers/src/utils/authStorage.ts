@@ -4,6 +4,45 @@ const LOGIN_TIME_KEY = "loginTime";
 const REMEMBERED_USERNAME_KEY = "rememberedUsername";
 const LEGACY_REMEMBERED_PASSWORD_KEY = "rememberedPassword";
 
+// Browser-realm retirement fence, not server authority or a persisted ID.
+let authGeneration = 0;
+let sessionClosed = false;
+let legacyMigrationPending = true;
+let observedSession = false;
+let observedToken: string | null = null;
+let observedScope = "";
+
+function userScope(user: unknown): string {
+  if (!user || typeof user !== "object") return "";
+  const value = user as Record<string, unknown>;
+  return JSON.stringify([
+    "id", "role", "branchId", "branch_id", "barberId", "barber_id",
+    "isActive", "is_active", "deviceRevocationTs", "device_revocation_ts",
+  ].map(key => {
+    const field = value[key];
+    return typeof field === "string" || typeof field === "boolean" || typeof field === "number"
+      ? field : null;
+  }));
+}
+
+// Observed token/scope transitions are irreversible generation boundaries.
+// An entirely unobserved external A→B→A change cannot be inferred here.
+function observeSession(token: string | null, user: unknown): void {
+  const scope = userScope(user);
+  if (observedSession && (observedToken !== token || observedScope !== scope)) {
+    authGeneration++;
+  }
+  observedSession = true;
+  observedToken = token;
+  observedScope = scope;
+}
+
+function forgetObservedSession(): void {
+  observedSession = true;
+  observedToken = null;
+  observedScope = "";
+}
+
 function read(storage: Storage, key: string): string | null {
   try {
     return storage.getItem(key);
@@ -54,11 +93,16 @@ export function getAuthSession<TUser = unknown>(): {
   user: TUser | null;
   loginTime: string | null;
 } {
-  if (typeof window === "undefined") {
+  if (typeof window === "undefined" || sessionClosed) {
+    observeSession(null, null);
     return { token: null, user: null, loginTime: null };
   }
 
-  migrateLegacySession();
+  // Never re-adopt legacy storage after an explicit session transition.
+  if (legacyMigrationPending) {
+    legacyMigrationPending = false;
+    migrateLegacySession();
+  }
 
   const token = read(window.sessionStorage, AUTH_TOKEN_KEY);
   const serializedUser = read(window.sessionStorage, CURRENT_USER_KEY);
@@ -72,6 +116,7 @@ export function getAuthSession<TUser = unknown>(): {
     }
   }
 
+  observeSession(token, user);
   return {
     token,
     user,
@@ -83,15 +128,69 @@ export function getStoredAuthToken(): string | null {
   return getAuthSession().token;
 }
 
+// The bearer is already needed by the request; never log or cache it.
+// This closure is a discard check, not proof of identity or role.
+export function captureStoredAuthRequestFence(token: string): () => boolean {
+  const initial = getAuthSession();
+  const generation = authGeneration;
+  const scope = userScope(initial.user);
+  let retired = sessionClosed || initial.token !== token;
+  return () => {
+    if (retired) return false;
+    if (sessionClosed || generation !== authGeneration) {
+      retired = true;
+      return false;
+    }
+    // Reading the current storage also advances any observed scope change.
+    const current = getAuthSession();
+    if (sessionClosed || generation !== authGeneration ||
+        current.token !== token || userScope(current.user) !== scope) {
+      retired = true;
+      return false;
+    }
+    return true;
+  };
+}
+
 export function setAuthSession<TUser>(user: TUser, token: string): void {
   if (typeof window === "undefined") return;
-  write(window.sessionStorage, CURRENT_USER_KEY, JSON.stringify(user));
+  authGeneration++;
+  sessionClosed = true;
+  legacyMigrationPending = false;
+  forgetObservedSession();
+  const serialized = JSON.stringify(user);
+  const loginTime = Date.now().toString();
+  // An explicit new login must not be overwritten by stale legacy storage.
+  remove(window.localStorage, AUTH_TOKEN_KEY);
+  remove(window.localStorage, CURRENT_USER_KEY);
+  remove(window.localStorage, LOGIN_TIME_KEY);
+  remove(window.localStorage, LEGACY_REMEMBERED_PASSWORD_KEY);
+  if (!serialized || !token) {
+    clearAuthSession();
+    return;
+  }
+  write(window.sessionStorage, CURRENT_USER_KEY, serialized);
   write(window.sessionStorage, AUTH_TOKEN_KEY, token);
-  write(window.sessionStorage, LOGIN_TIME_KEY, Date.now().toString());
+  write(window.sessionStorage, LOGIN_TIME_KEY, loginTime);
+  // Refuse to revive a previous bearer if the storage write was incomplete.
+  if (read(window.sessionStorage, CURRENT_USER_KEY) !== serialized ||
+      read(window.sessionStorage, AUTH_TOKEN_KEY) !== token ||
+      read(window.sessionStorage, LOGIN_TIME_KEY) !== loginTime) {
+    clearAuthSession();
+    return;
+  }
+  sessionClosed = false;
+  observeSession(token, user);
 }
 
 export function setStoredUser<TUser>(user: TUser): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || sessionClosed) return;
+  let previous: unknown = null;
+  const prior = read(window.sessionStorage, CURRENT_USER_KEY);
+  try { if (prior) previous = JSON.parse(prior); } catch { /* absent scope */ }
+  const before = userScope(previous);
+  const next = userScope(user);
+  if (!before || !next || before !== next) authGeneration++;
   write(window.sessionStorage, CURRENT_USER_KEY, JSON.stringify(user));
 }
 
@@ -101,6 +200,12 @@ export function setLoginTime(timestamp: number): void {
 }
 
 export function clearAuthSession(): void {
+  // Fence before best-effort removal; a failed remove cannot expose a retired
+  // bearer through this module in the current browser realm.
+  authGeneration++;
+  sessionClosed = true;
+  legacyMigrationPending = false;
+  forgetObservedSession();
   if (typeof window === "undefined") return;
   remove(window.sessionStorage, AUTH_TOKEN_KEY);
   remove(window.sessionStorage, CURRENT_USER_KEY);

@@ -4,17 +4,16 @@
  * Falls back to local storage if Supabase is unavailable
  * 
  * Performance Optimizations:
- * - In-memory caching for frequently accessed data
- * - Automatic cache invalidation on mutations
- * - Reduced redundant API calls
+ * - No shared response cache for account-sensitive or bearer-capable lists
+ * - Automatic legacy cache invalidation on mutations
  */
 
 import type { User, Appointment, Notification } from '../types/domain';
 import { projectId, publicAnonKey } from '../utils/supabase/info';
 import { LocalBackend } from './local-backend.service';
-import { cachedAPICall, apiCache } from '../utils/apiCache';
+import { apiCache } from '../utils/apiCache';
 import { normalizeR2Url } from '../utils/avatarUrl';
-import { clearAuthSession, getStoredAuthToken } from '../utils/authStorage';
+import { captureStoredAuthRequestFence, clearAuthSession, getStoredAuthToken } from '../utils/authStorage';
 
 // Supabase Configuration
 const SUPABASE_URL = `https://${projectId}.supabase.co`;
@@ -217,12 +216,29 @@ async function apiCall<T>(
 ): Promise<T> {
   const timeoutController = new AbortController();
   const timeoutId = setTimeout(() => timeoutController.abort(), 15_000);
+  let assertCurrentSession: (() => void) | undefined;
 
   try {
     const token = authTokenOverride || getAuthToken();
     const method = (options?.method || 'GET').toUpperCase();
-    if ((requiresAuth || !allowsAnonymousRequest(endpoint, method)) && !token) {
+    const needsSession = requiresAuth || !allowsAnonymousRequest(endpoint, method);
+    const hasUserBearer = !!token && token.trim() !== '' && token !== publicAnonKey;
+    if (needsSession && !hasUserBearer) {
       throw new Error('Authentication required for this request');
+    }
+
+    // Preserve the explicit pre-login device verification override. Its
+    // caller lifecycle is separate from this stored-session fence.
+    if (!authTokenOverride && hasUserBearer && token) {
+      const isCurrent = captureStoredAuthRequestFence(token);
+      assertCurrentSession = () => {
+        if (!isCurrent() || getAuthToken() !== token || !isCurrent()) {
+          const retired = new Error('Session changed; discard this request') as Error & { code?: string };
+          retired.code = 'SESSION_CHANGED';
+          throw retired;
+        }
+      };
+      assertCurrentSession();
     }
 
     const headers: HeadersInit = {
@@ -256,6 +272,7 @@ async function apiCall<T>(
       headers,
       signal: requestSignal,
     });
+    assertCurrentSession?.();
 
     if (!response.ok) {
       // Try to parse error response
@@ -269,6 +286,8 @@ async function apiCall<T>(
         errorMessage = `HTTP ${response.status}: ${response.statusText}`;
       }
 
+      // The error body is asynchronous; suppress retired errors too.
+      assertCurrentSession?.();
       const apiError = new Error(errorMessage) as Error & {
         status?: number;
         code?: string;
@@ -279,6 +298,7 @@ async function apiCall<T>(
     }
 
     const responseText = await response.text();
+    assertCurrentSession?.();
     const json = responseText ? JSON.parse(responseText) : null;
 
     // If response has the standardized format { success, data }, extract data
@@ -289,6 +309,9 @@ async function apiCall<T>(
     // Otherwise return the raw response
     return json as T;
   } catch (error) {
+    // Do not expose old server error details to a newer session. A result
+    // that has already been delivered still needs a caller/UI fence.
+    assertCurrentSession?.();
     if (process.env.NODE_ENV === 'development') {
       console.error('❌ API Call Error:', error);
     }
@@ -430,12 +453,7 @@ const API = {
     getAll: async () => {
       if (USE_LOCAL_BACKEND) return LocalBackend.users.getAll();
 
-      // Use frontend cache for users (5 min TTL)
-      return cachedAPICall(
-        'users:all',
-        () => apiCall<any>('/users', undefined, true).then(res => res.data || res),
-        5 * 60 * 1000 // 5 minutes cache
-      );
+      return apiCall<any>('/users', undefined, true).then(res => res.data || res);
     },
 
     getById: async (id: string) => {
@@ -572,14 +590,7 @@ const API = {
     getAll: async () => {
       if (USE_LOCAL_BACKEND) return LocalBackend.barbers.getAll();
 
-      // Use cache for barbers list (changes infrequently)
-      return cachedAPICall(
-        'barbers:all',
-        async () => {
-          return apiCall<any[]>('/barbers', undefined, false);
-        },
-        5 * 60 * 1000 // Cache for 5 minutes
-      );
+      return apiCall<any[]>('/barbers', undefined, false);
     },
 
     getById: async (id: string) => {
@@ -705,15 +716,8 @@ const API = {
     getAll: async () => {
       if (USE_LOCAL_BACKEND) return LocalBackend.services.getAll();
 
-      // Use cache for services (they rarely change)
-      return cachedAPICall(
-        'services:all',
-        async () => {
-          const data = await apiCall<any[]>('/services', undefined, false);
-          return toCamelCase(data);
-        },
-        10 * 60 * 1000 // Cache for 10 minutes
-      );
+      const data = await apiCall<any[]>('/services', undefined, false);
+      return toCamelCase(data);
     },
 
     getById: async (id: string) => {
@@ -785,13 +789,7 @@ const API = {
       if (USE_LOCAL_BACKEND) return LocalBackend.appointments.getAll();
       const queryParams = filters ? '?' + new URLSearchParams(filters).toString() : '';
 
-      // Use frontend cache for appointments (2 min TTL)
-      const cacheKey = `appointments${queryParams}`;
-      return cachedAPICall(
-        cacheKey,
-        () => apiCall<any>(`/appointments${queryParams}`, undefined, true).then(res => res.data || res),
-        2 * 60 * 1000 // 2 minutes cache
-      );
+      return apiCall<any>(`/appointments${queryParams}`, undefined, true).then(res => res.data || res);
     },
 
     getById: async (id: string) => {
@@ -1113,15 +1111,8 @@ const API = {
   favorites: {
     getAll: async (userId: string) => {
       try {
-        // Use cache for favorites list (frequently accessed)
-        return cachedAPICall(
-          `favorites:${userId}`,
-          async () => {
-            const data = await apiCall<any[]>(`/favorites?user_id=${userId}`, undefined, false);
-            return toCamelCase(data || []);
-          },
-          2 * 60 * 1000 // Cache for 2 minutes
-        );
+        return apiCall<any[]>(`/favorites?user_id=${userId}`, undefined, false)
+          .then(data => toCamelCase(data || []));
       } catch (error) {
         console.error('❌ API: Failed to fetch favorites', error);
         return [];
