@@ -3531,50 +3531,61 @@ app.get("/make-server-70e1fc66/api/users/:id", async (c) => {
 app.put("/make-server-70e1fc66/api/users/:id", async (c) => {
   try {
     const id = c.req.param("id");
-    const updates = await c.req.json();
-    const accessError = requireSelfOrPrivileged(c, id);
-    if (accessError) return accessError;
-
     const requestUser = getRequestUser(c);
-    if (requestUser && !isPrivilegedRole(requestUser.role)) {
-      // A user may update their profile, but cannot self-promote, activate a
-      // suspended account, change email outside the verified flow, or revoke
-      // other sessions by forging a profile update payload.
-      delete updates.role;
-      delete updates.isActive;
-      delete updates.email;
-      delete updates.deviceRevocationTs;
+    // Auth middleware resolves the current profile; this route has no privileged-target shortcut.
+    const roles = new Set(["customer", "barber", "staff", "admin", "super-admin", "super_admin"]);
+    if (
+      !requestUser || typeof id !== "string" || !id ||
+      requestUser.id !== id || requestUser.is_active !== true ||
+      typeof requestUser.role !== "string" || !roles.has(requestUser.role)
+    ) {
+      return c.json(
+        { success: false, error: "Forbidden - only your active profile may be updated", code: "PROFILE_SELF_ONLY" },
+        403,
+      );
     }
 
+    let updates;
+    try {
+      updates = await c.req.json();
+    } catch {
+      return c.json({ success: false, error: "Invalid profile update", code: "PROFILE_INPUT_INVALID" }, 400);
+    }
+    if (!updates || typeof updates !== "object" || Array.isArray(updates) ||
+        Object.getPrototypeOf(updates) !== Object.prototype) {
+      return c.json({ success: false, error: "Invalid profile update", code: "PROFILE_INPUT_INVALID" }, 400);
+    }
+    const keys = Object.keys(updates);
+    const allowed = new Set(["name", "phone", "avatarUrl", "bio"]);
+    if (keys.length === 0 || keys.some((key) => !allowed.has(key))) {
+      return c.json(
+        { success: false, error: "Only name, phone, avatar and bio can be changed here", code: "PROFILE_FIELDS_ONLY" },
+        400,
+      );
+    }
+    for (const key of keys) {
+      const value = updates[key];
+      if (typeof value !== "string" && !((key === "avatarUrl" || key === "bio") && value === null)) {
+        return c.json({ success: false, error: "Invalid profile field value", code: "PROFILE_INPUT_INVALID" }, 400);
+      }
+    }
+
+    // Construct only the allowed own fields after the whole request passed.
+    // No protected-field write, stripping, or partial success.
+    const updateData = Object.fromEntries(keys.map((key) => [key, updates[key]]));
     const supabase = getAdminClient();
-
-    const updateData: any = {};
-    if (updates.name !== undefined)
-      updateData.name = updates.name;
-    if (updates.phone !== undefined)
-      updateData.phone = updates.phone;
-    if (updates.role !== undefined)
-      updateData.role = updates.role;
-    if (updates.isActive !== undefined)
-      updateData.is_active = updates.isActive;
-    if (updates.avatarUrl !== undefined)
-      updateData.avatarUrl = updates.avatarUrl;
-    if (updates.bio !== undefined) updateData.bio = updates.bio;
-    if (updates.email !== undefined)
-      updateData.email = updates.email;
-    if (updates.deviceRevocationTs !== undefined) {
-      updateData.device_revocation_ts = updates.deviceRevocationTs;
-    }
-    // Remove loyaltyPoints mapping
-
     const { data, error } = await supabase
       .from("users")
       .update(updateData)
       .eq("id", id)
+      .eq("is_active", true)
+      .eq("role", requestUser.role)
       .select()
       .single();
 
-    if (error) throw error;
+    if (error || !data || data.id !== id || data.is_active !== true || data.role !== requestUser.role) {
+      return c.json({ success: false, error: "Profile update could not be verified", code: "PROFILE_UPDATE_FAILED" }, 500);
+    }
 
     const user = {
       id: data.id,
@@ -3582,51 +3593,25 @@ app.put("/make-server-70e1fc66/api/users/:id", async (c) => {
       name: data.name,
       phone: data.phone || "",
       role: data.role,
-      isActive: data.is_active ?? true,
+      isActive: data.is_active,
       avatarUrl: data.avatarUrl || null,
       bio: data.bio || null,
       deviceRevocationTs: data.device_revocation_ts || data.deviceRevocationTs || null,
     };
 
-    // Invalidate user cache because we just updated the user record
     await invalidateUserCache(id);
-
     return c.json({ success: true, data: user });
-  } catch (error: any) {
-    console.error("Update user error:", error);
-    return c.json(
-      { success: false, error: error.message },
-      500,
-    );
+  } catch {
+    return c.json({ success: false, error: "Profile update could not be verified", code: "PROFILE_UPDATE_FAILED" }, 500);
   }
 });
 
-app.delete("/make-server-70e1fc66/api/users/:id", async (c) => {
-  try {
-    const accessError = requirePrivilegedUser(c);
-    if (accessError) return accessError;
-
-    const id = c.req.param("id");
-    const supabase = getAdminClient();
-
-    const { error } = await supabase
-      .from("users")
-      .delete()
-      .eq("id", id);
-
-    if (error) throw error;
-
-    return c.json({
-      success: true,
-      data: { message: "User deleted successfully" },
-    });
-  } catch (error: any) {
-    console.error("Delete user error:", error);
-    return c.json(
-      { success: false, error: error.message },
-      500,
-    );
-  }
+app.delete("/make-server-70e1fc66/api/users/:id", (c) => {
+  return c.json({
+    success: false,
+    error: "User deletion is disabled. Records are retained.",
+    code: "USER_DELETE_DISABLED",
+  }, 410);
 });
 
 // Change Password endpoint
@@ -4417,36 +4402,13 @@ app.put("/make-server-70e1fc66/api/barbers/:id", async (c) => {
   }
 });
 
-app.delete(
-  "/make-server-70e1fc66/api/barbers/:id",
-  async (c) => {
-    try {
-      const accessError = requirePrivilegedUser(c);
-      if (accessError) return accessError;
-
-      const id = c.req.param("id");
-      const supabase = getAdminClient();
-
-      const { error } = await supabase
-        .from("barbers")
-        .delete()
-        .eq("id", id);
-
-      if (error) throw error;
-
-      return c.json({
-        success: true,
-        data: { message: "Barber deleted successfully" },
-      });
-    } catch (error: any) {
-      console.error("Delete barber error:", error);
-      return c.json(
-        { success: false, error: error.message },
-        500,
-      );
-    }
-  },
-);
+app.delete("/make-server-70e1fc66/api/barbers/:id", (c) => {
+  return c.json({
+    success: false,
+    error: "Barber deletion is disabled. Records are retained.",
+    code: "BARBER_DELETE_DISABLED",
+  }, 410);
+});
 
 // Get barber availability schedule
 app.get(
