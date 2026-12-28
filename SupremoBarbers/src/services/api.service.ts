@@ -384,8 +384,10 @@ const API = {
     },
 
     update: async (id: string, data: Partial<User>) => {
+      if (USE_LOCAL_BACKEND) {
+        throw new Error('A secure server connection is required to update your profile. No changes were made.');
+      }
       apiCache.invalidate('users:all');
-      if (USE_LOCAL_BACKEND) return LocalBackend.users.update(id, data);
       return apiCall<User>(
         `/users/${id}`,
         {
@@ -430,86 +432,16 @@ const API = {
       );
     },
 
-    suspend: async (id: string) => {
-      apiCache.invalidate('users:all');
-      if (USE_LOCAL_BACKEND) {
-        return LocalBackend.users.update(id, { isActive: false, is_active: false });
-      }
-      return apiCall<User>(
-        `/users/${id}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({
-            isActive: false,
-            deviceRevocationTs: new Date().toISOString(),
-          }),
-        },
-        true,
-      );
+    suspend: async (_id: string): Promise<User> => {
+      throw new Error('Account status changes are not available through profile updates. No changes were made.');
     },
 
-    unsuspend: async (id: string) => {
-      apiCache.invalidate('users:all');
-      if (USE_LOCAL_BACKEND) {
-        return LocalBackend.users.update(id, { isActive: true, is_active: true });
-      }
-      return apiCall<User>(
-        `/users/${id}`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ isActive: true }),
-        },
-        true,
-      );
+    unsuspend: async (_id: string): Promise<User> => {
+      throw new Error('Account status changes are not available through profile updates. No changes were made.');
     },
 
-    delete: async (id: string) => {
-      apiCache.invalidate('users:all');
-      if (USE_LOCAL_BACKEND) {
-        LocalBackend.users.delete(id);
-        return { message: 'User deleted successfully' };
-      }
-
-      // Session/device revocation is handled by the protected Edge Function.
-      /*
-        // Set device_revocation_ts so any active sessions get force-logged-out
-        await fetch(
-          `${SUPABASE_URL}/rest/v1/users?id=eq.${id}`,
-          {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              'apikey': publicAnonKey,
-              'Authorization': `Bearer ${token || publicAnonKey}`,
-            },
-            body: JSON.stringify({ device_revocation_ts: new Date().toISOString() }),
-          }
-        );
-        // Delete all device records for this user
-        await fetch(
-          `${SUPABASE_URL}/rest/v1/user_devices?user_id=eq.${id}`,
-          {
-            method: 'DELETE',
-            headers: {
-              'Content-Type': 'application/json',
-              'apikey': publicAnonKey,
-              'Authorization': `Bearer ${token || publicAnonKey}`,
-            },
-          }
-        );
-      } catch (e) {
-        console.warn('Could not revoke devices before user deletion:', e);
-      }
-      */
-
-      // Then delete the user
-      return apiCall<{ message: string }>(
-        `/users/${id}`,
-        {
-          method: 'DELETE',
-        },
-        true
-      );
+    delete: async (_id: string): Promise<{ message: string }> => {
+      throw new Error('Permanent user deletion is disabled. Records are retained.');
     },
 
     // Device management
@@ -669,7 +601,9 @@ const API = {
     },
 
     update: async (id: string, data: any) => {
-      if (USE_LOCAL_BACKEND) return LocalBackend.barbers.update(id, data);
+      if (USE_LOCAL_BACKEND) {
+        throw new Error('A secure server connection is required to update barber details. No changes were made.');
+      }
       const result = await apiCall<any>(
         `/barbers/${id}`,
         {
@@ -684,22 +618,8 @@ const API = {
       return result;
     },
 
-    delete: async (id: string) => {
-      if (USE_LOCAL_BACKEND) {
-        LocalBackend.barbers.delete(id);
-        return { message: 'Barber deleted successfully' };
-      }
-      const result = await apiCall<{ message: string }>(
-        `/barbers/${id}`,
-        {
-          method: 'DELETE',
-        },
-        false
-      );
-      // Invalidate barbers cache
-      apiCache.invalidate('barbers:all');
-      apiCache.invalidatePattern(/^barbers:/);
-      return result;
+    delete: async (_id: string): Promise<{ message: string }> => {
+      throw new Error('Permanent barber deletion is disabled. Records are retained.');
     },
   },
 
