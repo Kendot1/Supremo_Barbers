@@ -14,6 +14,7 @@ import { LocalBackend } from './local-backend.service';
 import { apiCache } from '../utils/apiCache';
 import { normalizeR2Url } from '../utils/avatarUrl';
 import { captureStoredAuthRequestFence, clearAuthSession, getStoredAuthToken } from '../utils/authStorage';
+import { REVENUE_REPORT_LIMIT, readRevenueReportFirstPage, readLocalRevenueReport } from '../utils/revenueReportCoverage';
 
 // Supabase Configuration
 const SUPABASE_URL = `https://${projectId}.supabase.co`;
@@ -213,6 +214,7 @@ async function apiCall<T>(
   options?: RequestInit,
   requiresAuth: boolean = false,
   authTokenOverride?: string,
+  responseMode: 'data' | 'envelope' = 'data',
 ): Promise<T> {
   const timeoutController = new AbortController();
   const timeoutId = setTimeout(() => timeoutController.abort(), 15_000);
@@ -300,6 +302,9 @@ async function apiCall<T>(
     const responseText = await response.text();
     assertCurrentSession?.();
     const json = responseText ? JSON.parse(responseText) : null;
+
+    // Revenue reporting must retain the exact success and pagination envelope.
+    if (responseMode === 'envelope') return json as T;
 
     // If response has the standardized format { success, data }, extract data
     if (json && typeof json === 'object' && 'success' in json && 'data' in json) {
@@ -776,6 +781,12 @@ const API = {
       const queryParams = filters ? '?' + new URLSearchParams(filters).toString() : '';
 
       return apiCall<any>(`/appointments${queryParams}`, undefined, true).then(res => res.data || res);
+    },
+
+    getRevenueReportPage: async () => {
+      if (USE_LOCAL_BACKEND) return readLocalRevenueReport(LocalBackend.appointments.getAll());
+      const envelope = await apiCall<unknown>(`/appointments?page=1&limit=${REVENUE_REPORT_LIMIT}`, undefined, true, undefined, 'envelope');
+      return readRevenueReportFirstPage(envelope);
     },
 
     getById: async (id: string) => {

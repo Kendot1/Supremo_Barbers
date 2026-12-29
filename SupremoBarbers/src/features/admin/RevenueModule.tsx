@@ -64,6 +64,10 @@ import { exportToCSV, formatDateForExport, formatCurrencyForExport } from "../..
 import { Pagination } from "../../components/ui/pagination";
 import { sortRevenueRows } from "../../utils/revenueExportSorting";
 import { revenueDisplayLabels } from "../../utils/revenueDisplayLabels";
+import { buildRevenuePeriodCards, buildRevenueTrend, revenueTrendExclusions } from "../../utils/revenueTrend";
+import { useManilaAppointmentClock } from "../../hooks/useManilaAppointmentClock";
+import { loadRevenueReport, revenueReportScope, type LoadedRevenueReport } from "../../utils/revenueReportCoverage";
+import { captureStoredAuthRequestFence, getStoredAuthToken } from "../../utils/authStorage";
 import API from "../../services/api.service";
 
 // Utility function to parse date string without timezone issues
@@ -99,6 +103,7 @@ export function RevenueModule({
 }: RevenueModuleProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [timeFilter, setTimeFilter] = useState("week"); // day, week, month, year
+  const chartNow = useManilaAppointmentClock();
   const [filterBarber, setFilterBarber] = useState("all");
   const [filterPriceRange, setFilterPriceRange] =
     useState("all");
@@ -108,39 +113,38 @@ export function RevenueModule({
   const [itemsPerPage, setItemsPerPage] = useState(10);
   const [selectedTransaction, setSelectedTransaction] = useState<any | null>(null);
 
-  // Database state
-  const [appointments, setAppointments] = useState<
-    Appointment[]
-  >([]);
-  const [barbers, setBarbers] = useState<any[]>([]);
+  // Hold the exact page coverage and data together. It is not a complete report.
+  const [report, setReport] = useState<LoadedRevenueReport | null>(null);
 
-  // Fetch all data from database
   useEffect(() => {
+    let mounted = true;
+    const token = getStoredAuthToken();
+    const sessionCurrent = token ? captureStoredAuthRequestFence(token)
+      : () => getStoredAuthToken() === null;
+    const isCurrent = () => mounted && sessionCurrent();
     const fetchData = async () => {
       try {
         setIsLoadingData(true);
-        const [appointmentsData, barbersData] =
-          await Promise.all([
-            API.appointments.getAll(),
-            API.barbers.getAll(),
-          ]);
-
-
-
-        setAppointments(appointmentsData || []);
-        setBarbers(barbersData || []);
-      } catch (error) {
-        console.error("Failed to fetch revenue data:", error);
-        toast.error("Failed to load revenue data");
+        const loaded = await loadRevenueReport(
+          API.appointments.getRevenueReportPage,
+          API.barbers.getAll,
+          isCurrent,
+        );
+        if (mounted) setReport(isCurrent() ? loaded : null);
+      } catch {
+        if (mounted) setReport(null);
+        if (isCurrent()) toast.error("Failed to load revenue data");
       } finally {
-        setIsLoadingData(false);
+        if (mounted) setIsLoadingData(false);
       }
     };
-
-    fetchData();
+    void fetchData();
+    return () => { mounted = false; };
   }, []);
 
-
+  const activeReport = report?.isCurrent() ? report : null;
+  const appointments = activeReport?.page.appointments ?? [];
+  const barbers = activeReport?.barbers ?? [];
 
   // Convert completed appointments to transactions with real names
   const transactions = useMemo(
@@ -163,77 +167,9 @@ export function RevenueModule({
 
   // Calculate analytics from real transactions with growth rates
   const analytics = useMemo(() => {
-    const today = new Date().toISOString().split("T")[0];
-    const yesterday = new Date(Date.now() - 86400000)
-      .toISOString()
-      .split("T")[0];
-    const currentMonth = new Date().getMonth();
-    const currentYear = new Date().getFullYear();
-    const lastMonth =
-      currentMonth === 0 ? 11 : currentMonth - 1;
-    const lastMonthYear =
-      currentMonth === 0 ? currentYear - 1 : currentYear;
-
-    const dailyTransactions = transactions.filter(
-      (t) => t.date === today,
+    const periodCards = buildRevenuePeriodCards(
+      appointments, new Date(chartNow), activeReport?.page.source.kind,
     );
-    const yesterdayTransactions = transactions.filter(
-      (t) => t.date === yesterday,
-    );
-    const monthlyTransactions = transactions.filter((t) => {
-      const txnDate = new Date(t.date);
-      return (
-        txnDate.getMonth() === currentMonth &&
-        txnDate.getFullYear() === currentYear
-      );
-    });
-    const lastMonthTransactions = transactions.filter((t) => {
-      const txnDate = new Date(t.date);
-      return (
-        txnDate.getMonth() === lastMonth &&
-        txnDate.getFullYear() === lastMonthYear
-      );
-    });
-
-    const dailyRevenue = dailyTransactions.reduce(
-      (sum, t) => sum + t.price,
-      0,
-    );
-    const yesterdayRevenue = yesterdayTransactions.reduce(
-      (sum, t) => sum + t.price,
-      0,
-    );
-    const monthlyRevenue = monthlyTransactions.reduce(
-      (sum, t) => sum + t.price,
-      0,
-    );
-    const lastMonthRevenue = lastMonthTransactions.reduce(
-      (sum, t) => sum + t.price,
-      0,
-    );
-
-    // Calculate growth rates
-    const dailyGrowth =
-      yesterdayRevenue > 0
-        ? ((dailyRevenue - yesterdayRevenue) /
-          yesterdayRevenue) *
-        100
-        : 0;
-    const monthlyGrowth =
-      lastMonthRevenue > 0
-        ? ((monthlyRevenue - lastMonthRevenue) /
-          lastMonthRevenue) *
-        100
-        : 0;
-
-    // Calculate transaction count growth
-    const transactionGrowth =
-      lastMonthTransactions.length > 0
-        ? ((monthlyTransactions.length -
-          lastMonthTransactions.length) /
-          lastMonthTransactions.length) *
-        100
-        : 0;
 
     // Find top service
     const serviceRevenue = new Map<string, number>();
@@ -248,146 +184,15 @@ export function RevenueModule({
         (a, b) => b[1] - a[1],
       )[0]?.[0] || "N/A";
 
-    return {
-      dailyRevenue,
-      dailyGrowth: Math.round(dailyGrowth * 10) / 10,
-      monthlyRevenue,
-      monthlyGrowth: Math.round(monthlyGrowth * 10) / 10,
-      topService,
-      totalTransactions: monthlyTransactions.length,
-      transactionGrowth:
-        Math.round(transactionGrowth * 10) / 10,
-    };
-  }, [transactions]);
+    return { ...periodCards, topService };
+  }, [appointments, transactions, chartNow, activeReport?.page.source.kind]);
 
-  // Calculate revenue data based on time filter
-  const dailyRevenueData = useMemo(() => {
-    const now = new Date();
-    let data: { day: string; revenue: number; id: string }[] = [];
-
-    switch (timeFilter) {
-      case "day": {
-        // Hourly data for today
-        const hours = Array.from({ length: 24 }, (_, i) => i);
-        const hourlyRevenue = new Map<number, number>();
-
-        transactions
-          .filter(
-            (t) => t.date === now.toISOString().split("T")[0],
-          )
-          .forEach((t) => {
-            // Since we don't have hour data, distribute evenly
-            const randomHour =
-              Math.floor(Math.random() * 12) + 8; // 8am to 8pm
-            hourlyRevenue.set(
-              randomHour,
-              (hourlyRevenue.get(randomHour) || 0) + t.price,
-            );
-          });
-
-        data = hours.slice(8, 20).map((hour) => ({
-          day: `${hour}:00`,
-          revenue: hourlyRevenue.get(hour) || 0,
-          id: `hour-${hour}`,
-        }));
-        break;
-      }
-      case "week": {
-        // Last 7 days
-        const days = [
-          "Sun",
-          "Mon",
-          "Tue",
-          "Wed",
-          "Thu",
-          "Fri",
-          "Sat",
-        ];
-        const revenueByDay = new Map<number, number>();
-
-        const weekAgo = new Date(now.getTime() - 7 * 86400000);
-        transactions
-          .filter((t) => new Date(t.date) >= weekAgo)
-          .forEach((t) => {
-            const day = new Date(t.date).getDay();
-            revenueByDay.set(
-              day,
-              (revenueByDay.get(day) || 0) + t.price,
-            );
-          });
-
-        data = days.map((day, index) => ({
-          day,
-          revenue: revenueByDay.get(index) || 0,
-          id: `day-${index}-${day}`,
-        }));
-        break;
-      }
-      case "month": {
-        // Last 30 days
-        const revenueByDate = new Map<string, number>();
-
-        for (let i = 29; i >= 0; i--) {
-          const date = new Date(now.getTime() - i * 86400000);
-          const dateStr = date.toISOString().split("T")[0];
-          revenueByDate.set(dateStr, 0);
-        }
-
-        transactions.forEach((t) => {
-          if (revenueByDate.has(t.date)) {
-            revenueByDate.set(
-              t.date,
-              (revenueByDate.get(t.date) || 0) + t.price,
-            );
-          }
-        });
-
-        data = Array.from(revenueByDate.entries()).map(
-          ([date, revenue], index) => ({
-            day: new Date(date).getDate().toString(),
-            revenue,
-            id: `date-${date}-${index}`,
-          }),
-        );
-        break;
-      }
-      case "year": {
-        // Last 12 months
-        const months = [
-          "Jan",
-          "Feb",
-          "Mar",
-          "Apr",
-          "May",
-          "Jun",
-          "Jul",
-          "Aug",
-          "Sep",
-          "Oct",
-          "Nov",
-          "Dec",
-        ];
-        const revenueByMonth = new Map<number, number>();
-
-        transactions.forEach((t) => {
-          const month = new Date(t.date).getMonth();
-          revenueByMonth.set(
-            month,
-            (revenueByMonth.get(month) || 0) + t.price,
-          );
-        });
-
-        data = months.map((month, index) => ({
-          day: month,
-          revenue: revenueByMonth.get(index) || 0,
-          id: `month-${index}-${month}`,
-        }));
-        break;
-      }
-    }
-
-    return data;
-  }, [transactions, timeFilter]);
+  // This trend is by the loaded completed appointments' Manila schedule.
+  // Never assign missing times, dates or amounts to invented buckets.
+  const revenueTrend = useMemo(
+    () => buildRevenueTrend(appointments, timeFilter, new Date(chartNow), activeReport?.page.source.kind),
+    [appointments, timeFilter, chartNow, activeReport?.page.source.kind],
+  );
 
   // Calculate top services data
   const topServicesData = useMemo(() => {
@@ -458,6 +263,10 @@ export function RevenueModule({
   const totalPages = Math.ceil(sortedTransactions.length / itemsPerPage);
 
   const handleExportRevenue = () => {
+    if (!activeReport?.isCurrent()) {
+      toast.error("Revenue data unavailable. Reopen Revenue to try again.");
+      return;
+    }
     if (filteredTransactions.length === 0) {
       toast.error("No revenue data to export");
       return;
@@ -478,14 +287,15 @@ export function RevenueModule({
 
     // Add summary row
     exportData.push({
-      Service: "",
-      Barber: "TOTAL",
+      Service: revenueReportScope(activeReport.page),
+      Barber: "TOTAL (loaded filtered records)",
       Date: "",
       Amount: formatCurrencyForExport(totalRevenue),
     } as any);
-    exportToCSV(exportData, headers, "supremo-barber-revenue");
+    if (!activeReport.isCurrent()) return;
+    exportToCSV(exportData, headers, "supremo-barber-revenue-loaded");
     toast.success(
-      `Exported ${filteredTransactions.length} transactions successfully!`,
+      `Exported ${filteredTransactions.length} loaded completed appointments.`,
     );
   };
 
@@ -500,8 +310,25 @@ export function RevenueModule({
     );
   }
 
+  if (!activeReport) {
+    return (
+      <Alert role="alert" className="border-[#E8DCC8]">
+        <AlertCircle className="w-4 h-4 text-[#D98555]" />
+        <AlertDescription>
+          Revenue data unavailable. Reopen Revenue to try again. No report or total is available.
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
   return (
     <div className="space-y-4 md:space-y-6">
+      <Alert className="border-[#E8DCC8]">
+        <AlertCircle className="w-4 h-4 text-[#D98555]" />
+        <AlertDescription>
+          {revenueReportScope(activeReport.page)} Analytics and CSV reflect only loaded records. Date cards use Manila dates, including unverified scheduled hours; the hourly chart omits those hours. Changes compare loaded previous day or prior full calendar month; a dash means no meaningful comparison.
+        </AlertDescription>
+      </Alert>
       {/* Analytics Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
         <Card className="border-[#E8DCC8]">
@@ -509,17 +336,16 @@ export function RevenueModule({
             <div className="flex items-center justify-between mb-1 md:mb-2">
               <FaPesoSign className="w-4 h-4 md:w-5 md:h-5 text-[#DB9D47]" />
               <span
-                className={`text-xs md:text-sm ${analytics.dailyGrowth >= 0 ? "text-[#94A670]" : "text-red-600"}`}
+                className={`text-xs md:text-sm ${analytics.dailyGrowth === null ? "text-[#87765E]" : analytics.dailyGrowth >= 0 ? "text-[#94A670]" : "text-red-600"}`}
               >
-                {analytics.dailyGrowth >= 0 ? "+" : ""}
-                {analytics.dailyGrowth}%
+                {analytics.dailyGrowth === null ? "—" : `${analytics.dailyGrowth >= 0 ? "+" : ""}${analytics.dailyGrowth}%`}
               </span>
             </div>
             <div className="text-lg md:text-2xl font-semibold text-[#5C4A3A] mb-0.5 md:mb-1">
-              ₱{analytics.dailyRevenue.toLocaleString()}
+              {analytics.available ? `₱${analytics.dailyRevenue.toLocaleString()}` : "—"}
             </div>
             <p className="text-xs md:text-sm text-[#87765E]">
-              Today
+              Today (Manila)
             </p>
           </CardContent>
         </Card>
@@ -529,17 +355,16 @@ export function RevenueModule({
             <div className="flex items-center justify-between mb-1 md:mb-2">
               <TrendingUp className="w-4 h-4 md:w-5 md:h-5 text-[#94A670]" />
               <span
-                className={`text-xs md:text-sm ${analytics.monthlyGrowth >= 0 ? "text-[#94A670]" : "text-red-600"}`}
+                className={`text-xs md:text-sm ${analytics.monthlyGrowth === null ? "text-[#87765E]" : analytics.monthlyGrowth >= 0 ? "text-[#94A670]" : "text-red-600"}`}
               >
-                {analytics.monthlyGrowth >= 0 ? "+" : ""}
-                {analytics.monthlyGrowth}%
+                {analytics.monthlyGrowth === null ? "—" : `${analytics.monthlyGrowth >= 0 ? "+" : ""}${analytics.monthlyGrowth}%`}
               </span>
             </div>
             <div className="text-lg md:text-2xl font-semibold text-[#5C4A3A] mb-0.5 md:mb-1">
-              ₱{analytics.monthlyRevenue.toLocaleString()}
+              {analytics.available ? `₱${analytics.monthlyRevenue.toLocaleString()}` : "—"}
             </div>
             <p className="text-xs md:text-sm text-[#87765E]">
-              Monthly
+              Month to date (Manila)
             </p>
           </CardContent>
         </Card>
@@ -553,7 +378,7 @@ export function RevenueModule({
               {analytics.topService}
             </div>
             <p className="text-xs md:text-sm text-[#87765E]">
-              Top Service
+              Top service (all loaded)
             </p>
           </CardContent>
         </Card>
@@ -563,17 +388,16 @@ export function RevenueModule({
             <div className="flex items-center justify-between mb-1 md:mb-2">
               <Calendar className="w-4 h-4 md:w-5 md:h-5 text-[#B89968]" />
               <span
-                className={`text-xs md:text-sm ${analytics.transactionGrowth >= 0 ? "text-[#94A670]" : "text-red-600"}`}
+                className={`text-xs md:text-sm ${analytics.transactionGrowth === null ? "text-[#87765E]" : analytics.transactionGrowth >= 0 ? "text-[#94A670]" : "text-red-600"}`}
               >
-                {analytics.transactionGrowth >= 0 ? "+" : ""}
-                {analytics.transactionGrowth}%
+                {analytics.transactionGrowth === null ? "—" : `${analytics.transactionGrowth >= 0 ? "+" : ""}${analytics.transactionGrowth}%`}
               </span>
             </div>
             <div className="text-lg md:text-2xl font-semibold text-[#5C4A3A] mb-0.5 md:mb-1">
-              {analytics.totalTransactions}
+              {analytics.available ? analytics.totalTransactions : "—"}
             </div>
             <p className="text-xs md:text-sm text-[#87765E]">
-              Transactions
+              Completed this month (Manila)
             </p>
           </CardContent>
         </Card>
@@ -603,50 +427,48 @@ export function RevenueModule({
         <Card className="border-[#E8DCC8]">
           <CardHeader className="pb-2">
             <CardTitle className="text-[#5C4A3A] text-sm md:text-base">
-              Revenue Trend
+              Loaded appointment display value trend
             </CardTitle>
             <CardDescription className="text-[#87765E] text-xs md:text-sm">
-              {timeFilter === "day"
-                ? "Hourly"
-                : timeFilter === "week"
-                  ? "Last 7 days"
-                  : timeFilter === "month"
-                    ? "Last 30 days"
-                    : "Last 12 months"}{" "}
-              performance
+              {revenueTrend.windowLabel}. By scheduled appointment date/time. Received display values only, not verified service prices, settled payments or a complete history. {activeReport.page.source.kind === "first-page" && "The hosted response may default a missing service price to zero."}
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <ChartContainer
-              config={{
-                revenue: {
-                  label: "Revenue",
-                  color: "#DB9D47",
-                },
-              }}
-              className="h-[220px] sm:h-[260px] md:h-[300px] w-full"
-            >
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={dailyRevenueData}>
-                  <CartesianGrid
-                    strokeDasharray="3 3"
-                    stroke="#E8DCC8"
-                  />
-                  <XAxis dataKey="day" stroke="#87765E" fontSize={12} tickLine={false} axisLine={false} />
-                  <YAxis stroke="#87765E" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(value: number) => `₱${value}`} />
-                  <ChartTooltip
-                    content={<ChartTooltipContent />}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="revenue"
-                    stroke="#DB9D47"
-                    strokeWidth={2}
-                    dot={{ fill: "#DB9D47" }}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </ChartContainer>
+            {revenueTrend.available ? (
+              <ChartContainer
+                config={{
+                  revenue: {
+                    label: "Loaded display value",
+                    color: "#DB9D47",
+                  },
+                }}
+                className="h-[220px] sm:h-[260px] md:h-[300px] w-full"
+              >
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={revenueTrend.points}>
+                    <CartesianGrid
+                      strokeDasharray="3 3"
+                      stroke="#E8DCC8"
+                    />
+                    <XAxis dataKey="day" stroke="#87765E" fontSize={12} tickLine={false} axisLine={false} />
+                    <YAxis stroke="#87765E" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(value: number) => `₱${value}`} />
+                    <ChartTooltip
+                      content={<ChartTooltipContent />}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="revenue"
+                      stroke="#DB9D47"
+                      strokeWidth={2}
+                      dot={{ fill: "#DB9D47" }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </ChartContainer>
+            ) : null}
+            <p role="status" className="mt-2 text-xs text-[#87765E]">
+              {revenueTrendExclusions(revenueTrend)}
+            </p>
           </CardContent>
         </Card>
 
@@ -709,15 +531,17 @@ export function RevenueModule({
                 Transaction History
               </CardTitle>
               <CardDescription className="text-[#87765E] text-xs md:text-sm">
-                Detailed revenue breakdown by service
+                Completed appointment amounts in the loaded records. CSV uses the search, barber and price filters below; the analytics period changes the chart only.
               </CardDescription>
             </div>
             <Button
               className="bg-[#DB9D47] hover:bg-[#C88A35] text-white text-xs md:text-sm px-3 md:px-4"
               onClick={handleExportRevenue}
+              disabled={filteredTransactions.length === 0}
+              aria-label="Export loaded appointment amounts as CSV"
             >
               <Download className="w-4 h-4 md:mr-2" />
-              <span className="hidden md:inline">Export</span>
+              <span className="hidden md:inline">Export loaded CSV</span>
             </Button>
           </div>
         </CardHeader>
@@ -743,7 +567,7 @@ export function RevenueModule({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">
-                    All Barbers
+                    All loaded barbers
                   </SelectItem>
                   {uniqueBarbers.map((barber) => (
                     <SelectItem key={barber} value={barber}>
@@ -802,7 +626,7 @@ export function RevenueModule({
                       colSpan={4}
                       className="text-center text-[#87765E] py-8"
                     >
-                      No transactions found
+                      No matching completed appointments in loaded records
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -845,10 +669,10 @@ export function RevenueModule({
           {/* Summary Footer */}
           <div className="mt-4 flex items-center justify-between text-sm">
             <span className="text-[#87765E]">
-              Showing {filteredTransactions.length} completed transactions
+              Showing {filteredTransactions.length} matching completed appointments from loaded records
             </span>
             <span className="font-medium text-[#5C4A3A]">
-              Total Revenue: <span className="text-[#94A670]">₱{filteredTransactions.reduce((sum, txn) => sum + txn.price, 0).toLocaleString()}</span>
+              Loaded filtered total: <span className="text-[#94A670]">₱{filteredTransactions.reduce((sum, txn) => sum + txn.price, 0).toLocaleString()}</span>
             </span>
           </div>
 
