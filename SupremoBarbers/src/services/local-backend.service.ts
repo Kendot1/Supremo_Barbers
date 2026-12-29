@@ -393,10 +393,8 @@ export const LocalBackend = {
       return services[index];
     },
 
-    delete(id: string) {
-      const services = getFromStorage<any>(STORAGE_KEYS.SERVICES);
-      const filtered = services.filter(s => s.id !== id);
-      saveToStorage(STORAGE_KEYS.SERVICES, filtered);
+    delete(_id: string): never {
+      throw new Error('Permanent service deletion is disabled. Records are retained.');
     },
   },
 
@@ -491,10 +489,8 @@ export const LocalBackend = {
       return appointments[index];
     },
 
-    delete(id: string) {
-      const appointments = getFromStorage<any>(STORAGE_KEYS.APPOINTMENTS);
-      const filtered = appointments.filter(a => a.id !== id);
-      saveToStorage(STORAGE_KEYS.APPOINTMENTS, filtered);
+    delete(_id: string): never {
+      throw new Error('Permanent appointment deletion is disabled. Records are retained.');
     },
   },
 

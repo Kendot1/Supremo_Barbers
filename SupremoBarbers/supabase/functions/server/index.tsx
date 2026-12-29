@@ -4809,36 +4809,13 @@ app.put("/make-server-70e1fc66/api/services/:id", async (c) => {
   }
 });
 
-app.delete(
-  "/make-server-70e1fc66/api/services/:id",
-  async (c) => {
-    try {
-      const accessError = requirePrivilegedUser(c);
-      if (accessError) return accessError;
-
-      const id = c.req.param("id");
-      const supabase = getAdminClient();
-
-      const { error } = await supabase
-        .from("services")
-        .delete()
-        .eq("id", id);
-
-      if (error) throw error;
-
-      return c.json({
-        success: true,
-        data: { message: "Service deleted successfully" },
-      });
-    } catch (error: any) {
-      console.error("Delete service error:", error);
-      return c.json(
-        { success: false, error: error.message },
-        500,
-      );
-    }
-  },
-);
+app.delete("/make-server-70e1fc66/api/services/:id", (c) => {
+  return c.json({
+    success: false,
+    error: "Service deletion is disabled. Records are retained.",
+    code: "SERVICE_DELETE_DISABLED",
+  }, 410);
+});
 
 // ==================== APPOINTMENTS ====================
 
@@ -5914,36 +5891,13 @@ app.put(
   },
 );
 
-app.delete(
-  "/make-server-70e1fc66/api/appointments/:id",
-  async (c) => {
-    try {
-      const accessError = requirePrivilegedUser(c);
-      if (accessError) return accessError;
-
-      const id = c.req.param("id");
-      const supabase = getAdminClient();
-
-      const { error } = await supabase
-        .from("appointments")
-        .delete()
-        .eq("id", id);
-
-      if (error) throw error;
-
-      return c.json({
-        success: true,
-        data: { message: "Appointment deleted successfully" },
-      });
-    } catch (error: any) {
-      console.error("Delete appointment error:", error);
-      return c.json(
-        { success: false, error: error.message },
-        500,
-      );
-    }
-  },
-);
+app.delete("/make-server-70e1fc66/api/appointments/:id", (c) => {
+  return c.json({
+    success: false,
+    error: "Appointment deletion is disabled. Records are retained.",
+    code: "APPOINTMENT_DELETE_DISABLED",
+  }, 410);
+});
 
 /**
  * Send reminder emails for appointments happening in 24 hours

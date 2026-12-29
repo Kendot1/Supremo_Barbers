@@ -57,7 +57,6 @@ import { Alert, AlertDescription } from "../../components/ui/alert";
 import { Switch } from "../../components/ui/switch";
 import API from "../../services/api.service";
 import { ImageWithFallback } from "../../components/fallback/ImageWithFallback";
-import { PasswordConfirmationDialog } from "../auth/PasswordConfirmationDialog";
 import type { User } from "../../types/domain";
 import {
   exportToCSV,
@@ -83,7 +82,7 @@ interface ServicesModuleProps {
   onBookService?: (serviceId: string) => void;
 }
 
-export function ServicesModule({ user, onBookService }: ServicesModuleProps) {
+export function ServicesModule({ onBookService }: ServicesModuleProps) {
   const [services, setServices] = useState<Service[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -91,19 +90,10 @@ export function ServicesModule({ user, onBookService }: ServicesModuleProps) {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingService, setEditingService] =
     useState<Service | null>(null);
-  const [deleteConfirmation, setDeleteConfirmation] = useState<{
-    isOpen: boolean;
-    service: Service | null;
-  }>(
-    {
-      isOpen: false,
-      service: null,
-    });
   const [imagePreview, setImagePreview] = useState<string>("");
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isDeleting, setIsDeleting] = useState(false);
   const [toggleConfirmation, setToggleConfirmation] = useState<{
     isOpen: boolean;
     service: Service | null;
@@ -323,40 +313,6 @@ export function ServicesModule({ user, onBookService }: ServicesModuleProps) {
       }
     } finally {
       setIsSubmitting(false);
-    }
-  };
-
-  const handleDeleteService = async (password: string) => {
-    if (!deleteConfirmation.service) return;
-
-    try {
-      // Verify password first
-      const isValid = await API.auth.verifyPassword(
-        user.id,
-        password,
-      );
-      if (!isValid) {
-        toast.error("Invalid password");
-        return;
-      }
-
-      await API.services.delete(deleteConfirmation.service.id);
-      toast.success("Service deleted successfully!");
-      setDeleteConfirmation({ isOpen: false, service: null });
-
-      // Refetch services from database to ensure UI is in sync
-      await fetchServices();
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        error.message === "BACKEND_UNAVAILABLE"
-      ) {
-        toast.error(
-          "Backend server is not running. Please start the server to delete services.",
-        );
-      } else {
-        toast.error("Failed to delete service");
-      }
     }
   };
 
@@ -799,27 +755,6 @@ export function ServicesModule({ user, onBookService }: ServicesModuleProps) {
                               <p>Edit service details</p>
                             </TooltipContent>
                           </Tooltip>
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() =>
-                                  setDeleteConfirmation({
-                                    isOpen: true,
-                                    service,
-                                  })
-                                }
-                                className="text-red-600 hover:text-red-700 hover:bg-red-50 h-8 w-8 lg:w-auto p-0 lg:px-2"
-                              >
-                                <Trash2 className="w-4 h-4 lg:mr-1" />
-                                <span className="hidden lg:inline text-xs">Delete</span>
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              <p>Delete this service permanently</p>
-                            </TooltipContent>
-                          </Tooltip>
                         </div>
                       </TableCell>
                     </TableRow>
@@ -939,20 +874,6 @@ export function ServicesModule({ user, onBookService }: ServicesModuleProps) {
                         >
                           <Edit className="w-4 h-4 mr-2" />
                           Edit
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            setDeleteConfirmation({
-                              isOpen: true,
-                              service,
-                            })
-                          }
-                          className="flex-1 border-red-300 text-red-600 hover:bg-red-600 hover:text-white"
-                        >
-                          <Trash2 className="w-4 h-4 mr-2" />
-                          Delete
                         </Button>
                       </div>
                     </div>
@@ -1235,20 +1156,6 @@ export function ServicesModule({ user, onBookService }: ServicesModuleProps) {
         </DialogContent>
       </Dialog>
 
-      {/* Delete Confirmation Dialog */}
-      <PasswordConfirmationDialog
-        isOpen={deleteConfirmation.isOpen}
-        onClose={() =>
-          setDeleteConfirmation({
-            isOpen: false,
-            service: null,
-          })
-        }
-        onConfirm={handleDeleteService}
-        title="Delete Service"
-        description={`Are you sure you want to delete "${deleteConfirmation.service?.name}"? This action cannot be undone.`}
-        user={user}
-      />
     </div>
   );
 }

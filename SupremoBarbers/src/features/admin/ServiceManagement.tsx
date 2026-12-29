@@ -14,7 +14,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue
 } from '../../components/ui/select';
-import { Plus, Edit, Trash2, Scissors, Clock, Search, Filter, Loader2, Upload, X, Image as ImageIcon, Download } from 'lucide-react';
+import { Plus, Edit, Scissors, Clock, Search, Filter, Loader2, Upload, X, Image as ImageIcon, Download } from 'lucide-react';
 import { toast } from 'sonner';
 import { PasswordConfirmationDialog } from '../auth/PasswordConfirmationDialog';
 import API from '../../services/api.service';
@@ -57,7 +57,7 @@ export function ServiceManagement() {
   const editFileInputRef = useRef<HTMLInputElement>(null);
   const [passwordConfirmation, setPasswordConfirmation] = useState<{
     isOpen: boolean;
-    action: 'delete' | 'edit' | null;
+    action: 'edit' | null;
     serviceId: string | null;
     serviceName: string | null;
   }>({
@@ -309,34 +309,6 @@ export function ServiceManagement() {
     }
   };
 
-  const handleDeleteService = (serviceId: string, serviceName: string) => {
-    setPasswordConfirmation({
-      isOpen: true,
-      action: 'delete',
-      serviceId,
-      serviceName,
-    });
-  };
-
-  const confirmDeleteService = async () => {
-    if (!passwordConfirmation.serviceId) return;
-
-    try {
-      await API.services.delete(passwordConfirmation.serviceId);
-      setServices(services.filter(s => s.id !== passwordConfirmation.serviceId));
-      toast.success('Service deleted successfully');
-    } catch (error) {
-      // Handle backend unavailable - fall back to demo mode
-      if (error instanceof Error && error.message === 'BACKEND_UNAVAILABLE') {
-        setServices(services.filter(s => s.id !== passwordConfirmation.serviceId));
-        toast.success('Service deleted (Demo Mode - Backend not connected)');
-        return;
-      }
-      console.error('Error deleting service:', error);
-      toast.error('Failed to delete service');
-    }
-  };
-
   const handleExportCSV = () => {
     if (filteredServices.length === 0) {
       toast.error('No services to export');
@@ -386,7 +358,7 @@ export function ServiceManagement() {
         <div className="flex items-center justify-between">
           <div>
             <CardTitle>Service Management</CardTitle>
-            <CardDescription>Add, edit, or remove barber services</CardDescription>
+            <CardDescription>Add and edit barber services. Permanent deletion is disabled.</CardDescription>
           </div>
           <div className="flex gap-2">
             <Button
@@ -623,13 +595,6 @@ export function ServiceManagement() {
                         >
                           <Edit className="w-4 h-4" />
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleDeleteService(service.id, service.name)}
-                        >
-                          <Trash2 className="w-4 h-4 text-red-600" />
-                        </Button>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -773,22 +738,12 @@ export function ServiceManagement() {
           setPasswordConfirmation({ isOpen: false, action: null, serviceId: null, serviceName: null })
         }
         onConfirm={() => {
-          if (passwordConfirmation.action === 'delete') {
-            confirmDeleteService();
-          } else if (passwordConfirmation.action === 'edit') {
+          if (passwordConfirmation.action === 'edit') {
             confirmEditService();
           }
         }}
-        title={
-          passwordConfirmation.action === 'delete'
-            ? 'Confirm Service Deletion'
-            : 'Confirm Service Edit'
-        }
-        description={
-          passwordConfirmation.action === 'delete'
-            ? `Enter your password to confirm deletion of "${passwordConfirmation.serviceName}"`
-            : `Enter your password to edit "${passwordConfirmation.serviceName}"`
-        }
+        title="Confirm Service Edit"
+        description={`Enter your password to edit "${passwordConfirmation.serviceName}"`}
         actionType={passwordConfirmation.action || 'action'}
       />
     </Card>

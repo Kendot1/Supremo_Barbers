@@ -764,22 +764,8 @@ const API = {
       return toCamelCase(result);
     },
 
-    delete: async (id: string) => {
-      if (USE_LOCAL_BACKEND) {
-        LocalBackend.services.delete(id);
-        return { message: 'Service deleted successfully' };
-      }
-      const result = await apiCall<{ message: string }>(
-        `/services/${id}`,
-        {
-          method: 'DELETE',
-        },
-        false
-      );
-      // Invalidate services cache when deleting
-      apiCache.invalidate('services:all');
-      apiCache.invalidate(`services:${id}`);
-      return result;
+    delete: async (_id: string): Promise<{ message: string }> => {
+      throw new Error('Permanent service deletion is disabled. Records are retained.');
     },
   },
 
@@ -855,23 +841,8 @@ const API = {
       return result;
     },
 
-    delete: async (id: string) => {
-      if (USE_LOCAL_BACKEND) {
-        LocalBackend.appointments.delete(id);
-        return { message: 'Appointment deleted successfully' };
-      }
-
-      const result = await apiCall<{ message: string }>(
-        `/appointments/${id}`,
-        {
-          method: 'DELETE',
-        },
-        true
-      );
-
-      // Invalidate appointments cache
-      apiCache.invalidatePattern(/^appointments/);
-      return result;
+    delete: async (_id: string): Promise<{ message: string }> => {
+      throw new Error('Permanent appointment deletion is disabled. Records are retained.');
     },
 
     cancel: async (customerId: string, appointmentId: string, reason?: string) => {
