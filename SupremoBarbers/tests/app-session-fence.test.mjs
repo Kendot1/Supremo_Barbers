@@ -1,3 +1,4 @@
+import { ADMIN_IDLE_WARNING_MS, createAdminIdleController, isAdminIdleRole } from "../src/utils/adminIdle.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -40,6 +41,15 @@ const deferred = () => { let resolve, reject; const promise=new Promise((r,j)=>{
 const turn = async () => { for(let i=0;i<12;i++) await Promise.resolve(); };
 function environment() {
   const authority=createAppSessionFence(), calls=[], toasts=[], updates=[], timers=new Map(), effects=[];
+  const adminIdleScopes = new WeakMap();
+  function seedIdle(scope) {
+    if (!isAdminIdleRole(scope.identity.role)) return;
+    adminIdleScopes.set(scope, createAdminIdleController({
+      lease:{lastActivity:Date.now(),owns:()=>authority.isCurrent(scope),persist:()=>true},
+      wall:()=>Date.now(),monotonic:()=>0,schedule:()=>1,cancel:()=>{},warn:()=>{},dismissWarning:()=>{},retire:()=>{},
+    }));
+  }
+
   let token=null,user=null,generation=0,loginTime=null, timerId=0, state=null, queue=false, guestRevision=0, loading=true, currentView="login";
   const read=()=>({token,user,loginTime});
   const capture=t=>{ const born=generation; return ()=> generation===born && token===t; };
@@ -59,7 +69,7 @@ function environment() {
   function activate(value, nextToken) {
     setStored(value,nextToken);
     const attempt=authority.begin(authority.guestRevision());assert.ok(attempt);
-    const scope=authority.activate(attempt,appIdentity(value),capture(token));assert.ok(scope);
+    const scope=authority.activate(attempt,appIdentity(value),capture(token));assert.ok(scope);seedIdle(scope);
     state={scope,user:value,appointments:[],notifications:[]};guestRevision=authority.guestRevision();
     return scope;
   }
@@ -72,6 +82,9 @@ function environment() {
       setPreSelectedServiceId:()=>{},setPreSelectedServiceIds:()=>{},
       getAuthSession:read,setStoredUser:write,clearAuthSession:clear,captureStoredAuthRequestFence:capture,
       API,verifyAppSession,matchesAppIdentity,reduceScopedState,
+      adminIdleScopes, ADMIN_IDLE_WARNING_MS, createAdminIdleController, isAdminIdleRole,
+      captureAdminIdleLease:(owns)=>({lastActivity:Date.now(),owns,persist:()=>true}),
+      performance:{now:()=>0}, window:{setTimeout:()=>1,clearTimeout:()=>{}},
       toast:{error:(...a)=>toasts.push(a[0])},console:{error:()=>{},warn:()=>{}},
       logUserLogout:()=>{calls.push("logout-report:"+(token??"none"));return Promise.resolve();},
       logAppointmentCreated:(...a)=> { calls.push("appointment-report"); assert.equal(typeof a.at(-1),"function");return Promise.resolve(); },

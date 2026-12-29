@@ -9,6 +9,7 @@ import { logUserLogout } from "./services/audit-notification.service";
 import { logAppointmentCreated } from "./services/audit-notification.service";
 import {
   captureStoredAuthRequestFence,
+  captureAdminIdleLease,
   clearAuthSession,
   getAuthSession,
   setStoredUser,
@@ -18,6 +19,7 @@ import {
   type AppScope, type AppAttempt,
   createAppSessionFence, matchesAppIdentity, reduceScopedState, verifyAppSession,
 } from "./utils/appSessionFence";
+import { ADMIN_IDLE_WARNING_MS, createAdminIdleController, isAdminIdleRole, type AdminIdleController } from "./utils/adminIdle";
 
 // Lazy load heavy components for code splitting
 // Note: These components use named exports, so we need to wrap them for lazy loading
@@ -61,6 +63,7 @@ function errorStatus(error: unknown): number | undefined {
 
 function App() {
   const authority = useRef(createAppSessionFence()).current;
+  const adminIdleScopes = useRef(new WeakMap<AppScope, AdminIdleController>()).current;
   const [session, setSession] = useState<ScopedSession | null>(null);
   const activeScope = session?.scope ?? null;
   const currentUser = session?.user ?? null;
@@ -78,6 +81,8 @@ function App() {
     const wasCurrent = authority.isCurrent(scope);
     const nextGuestRevision = authority.retire(scope);
     if (nextGuestRevision === null) return false;
+    adminIdleScopes.get(scope)?.dispose();
+    adminIdleScopes.delete(scope);
     setSession(prev => prev?.scope === scope ? null : prev);
     setCurrentView("landingpage");
     setGuestRevision(nextGuestRevision);
@@ -96,7 +101,7 @@ function App() {
       if (wasCurrent) clearOwnedAppStorage(scope.storedFence);
     }
     return true;
-  }, [authority]);
+  }, [authority, adminIdleScopes]);
 
   const checkScope = useCallback((scope: AppScope | null): scope is AppScope => {
     if (!authority.owns(scope)) return false;
@@ -104,8 +109,14 @@ function App() {
       closeScope(scope);
       return false;
     }
+    // Enforce the local idle deadline even when a hidden-tab timer was delayed.
+    if (isAdminIdleRole(scope.identity.role)) {
+      const idle = adminIdleScopes.get(scope);
+      if (!idle) { closeScope(scope); return false; }
+      if (!idle.check()) return false;
+    }
     return true;
-  }, [authority, closeScope]);
+  }, [authority, closeScope, adminIdleScopes]);
 
   const commitScope = useCallback((scope: AppScope, update: (state: ScopedSession) => ScopedSession) => {
     if (!checkScope(scope)) return false;
@@ -133,6 +144,8 @@ function App() {
   const adoptVerifiedSession = useCallback(async (attempt: AppAttempt, handoff?: User) => {
     if (!authority.isPending(attempt)) return;
     let ownsAttemptStorage: (() => boolean) | null = null;
+    let idleUnavailable = false;
+    let activatedScope: AppScope | null = null;
     try {
       const initial = getAuthSession<User>();
       // Even local-mode refusal must never wipe a later login. A tokenless
@@ -153,19 +166,65 @@ function App() {
         setIsLoading(false);
         return;
       }
+      // Profile verification may refresh storage generation; only the verified
+      // exact fence can authorize cleanup of an expired restored admin session.
+      ownsAttemptStorage = verified.storedFence;
+      const idleRole = verified.identity.role;
+      const idleLease = isAdminIdleRole(idleRole)
+        ? captureAdminIdleLease(verified.storedFence, idleRole) : null;
+      if (isAdminIdleRole(idleRole) && !idleLease) { idleUnavailable = true; throw new Error("Inactivity session unavailable"); }
       const scope = authority.activate(attempt, verified.identity, verified.storedFence);
       if (!scope) throw sessionChanged();
+      activatedScope = scope;
+      if (idleLease) {
+        // Use the toast library-issued ID, unique even across an App remount.
+        let warningId: string | number | undefined;
+        const idle = createAdminIdleController({
+          lease: { ...idleLease, owns: () => authority.isCurrent(scope) && idleLease.owns() },
+          wall: () => Date.now(), monotonic: () => performance.now(),
+          schedule: (fn, ms) => window.setTimeout(fn, ms), cancel: id => window.clearTimeout(id),
+          warn: remainingMs => {
+            if (authority.isCurrent(scope)) warningId = toast.warning("Session ends soon", {
+              duration: Math.min(ADMIN_IDLE_WARNING_MS, remainingMs),
+              description: "Keep working to stay signed in. Inactivity will sign you out here.",
+            });
+          },
+          dismissWarning: () => {
+            if (warningId !== undefined) toast.dismiss(warningId);
+            warningId = undefined;
+          },
+          retire: reason => {
+            const wasCurrent = authority.isCurrent(scope);
+            // No provider revoke or account-wide sign-out. Retire only this UI.
+            if (closeScope(scope) && wasCurrent && reason !== "stale") {
+              toast.error(reason === "idle" ? "Signed out here due to inactivity" : "Session unavailable", {
+                description: "Please sign in again.",
+              });
+            }
+          },
+        });
+        adminIdleScopes.set(scope, idle);
+        if (!idle.check()) return;
+      }
       setSession({ scope, user: verified.user, appointments: [], notifications: [] });
       setGuestRevision(authority.guestRevision());
       setIsLoading(false);
     } catch {
+      // A local controller setup failure after activation cannot strand an
+      // App scope or authorize cleanup of a replacement session.
+      if (activatedScope) {
+        const wasCurrent = authority.isCurrent(activatedScope);
+        if (closeScope(activatedScope) && wasCurrent) toast.error("Session unavailable. Please sign in again.");
+        return;
+      }
       // A retired boot/login attempt must never clear a newer session.
       if (!authority.cancel(attempt)) return;
       const clearedOwnStorage = clearOwnedAppStorage(ownsAttemptStorage);
       setIsLoading(false);
-      if (handoff !== undefined && clearedOwnStorage) toast.error("Could not verify session. Please sign in again.");
+      if (clearedOwnStorage && idleUnavailable) toast.error("Session unavailable. Please sign in again.");
+      else if (handoff !== undefined && clearedOwnStorage) toast.error("Could not verify session. Please sign in again.");
     }
-  }, [authority]);
+  }, [authority, adminIdleScopes, closeScope]);
 
   useEffect(() => {
     const revision = authority.guestRevision();
@@ -370,6 +429,30 @@ function App() {
       if (handleScopeError(scope, error, true)) console.error("Error refreshing user profile");
     }
   }, [checkScope, closeScope, commitScope, handleScopeError]);
+
+  // One scoped listener set. Browser focus/visibility only check the deadline,
+  // never reset activity. Synthetic events and background API polling do not count.
+  useEffect(() => {
+    if (!activeScope || !isAdminIdleRole(activeScope.identity.role) || !checkScope(activeScope)) return;
+    const idle = adminIdleScopes.get(activeScope);
+    if (!idle || !idle.attach()) return;
+    let listening = true;
+    const activity = (event: Event) => { if (listening) idle.activity(event.isTrusted); };
+    const recheck = () => { if (listening) idle.check(); };
+    const inputs = ["pointerdown", "keydown", "touchstart", "wheel", "click"] as const;
+    for (const input of inputs) window.addEventListener(input, activity, { capture: true, passive: true });
+    window.addEventListener("focus", recheck);
+    window.addEventListener("pageshow", recheck);
+    document.addEventListener("visibilitychange", recheck);
+    return () => {
+      listening = false;
+      for (const input of inputs) window.removeEventListener(input, activity, true);
+      window.removeEventListener("focus", recheck);
+      window.removeEventListener("pageshow", recheck);
+      document.removeEventListener("visibilitychange", recheck);
+      idle.detach();
+    };
+  }, [activeScope, adminIdleScopes, checkScope]);
 
   useEffect(() => {
     if (!activeScope || !checkScope(activeScope)) return;

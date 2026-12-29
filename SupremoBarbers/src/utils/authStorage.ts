@@ -1,6 +1,7 @@
 const AUTH_TOKEN_KEY = "authToken";
 const CURRENT_USER_KEY = "currentUser";
 const LOGIN_TIME_KEY = "loginTime";
+const ADMIN_IDLE_KEY = "adminIdleV1";
 const REMEMBERED_USERNAME_KEY = "rememberedUsername";
 const LEGACY_REMEMBERED_PASSWORD_KEY = "rememberedPassword";
 
@@ -74,6 +75,8 @@ function migrateLegacySession(): void {
   const legacyUser = read(window.localStorage, CURRENT_USER_KEY);
   const legacyLoginTime = read(window.localStorage, LOGIN_TIME_KEY);
 
+  // A legacy credential import must never inherit an unrelated admin idle lease.
+  if (legacyToken || legacyUser || legacyLoginTime) remove(window.sessionStorage, ADMIN_IDLE_KEY);
   if (legacyToken) write(window.sessionStorage, AUTH_TOKEN_KEY, legacyToken);
   if (legacyUser) write(window.sessionStorage, CURRENT_USER_KEY, legacyUser);
   if (legacyLoginTime) write(window.sessionStorage, LOGIN_TIME_KEY, legacyLoginTime);
@@ -160,6 +163,7 @@ export function setAuthSession<TUser>(user: TUser, token: string): void {
   forgetObservedSession();
   const serialized = JSON.stringify(user);
   const loginTime = Date.now().toString();
+  remove(window.sessionStorage, ADMIN_IDLE_KEY);
   // An explicit new login must not be overwritten by stale legacy storage.
   remove(window.localStorage, AUTH_TOKEN_KEY);
   remove(window.localStorage, CURRENT_USER_KEY);
@@ -179,8 +183,72 @@ export function setAuthSession<TUser>(user: TUser, token: string): void {
     clearAuthSession();
     return;
   }
+  // Only an explicit login writes a fresh idle marker. A restored App never
+  // initializes one. This nonce is unrelated to the bearer and carries no PII.
+  const role = (user as { role?: unknown } | null)?.role;
+  if (role === "admin" || role === "staff") {
+    try {
+      const generation = window.crypto.randomUUID();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(generation)) throw new Error("Session marker unavailable");
+      const marker = JSON.stringify({ v: 1, generation, role, loginTime, lastActivity: Number(loginTime) });
+      write(window.sessionStorage, ADMIN_IDLE_KEY, marker);
+      if (read(window.sessionStorage, ADMIN_IDLE_KEY) !== marker) throw new Error("Session marker unavailable");
+    } catch { clearAuthSession(); return; }
+  }
   sessionClosed = false;
   observeSession(token, user);
+}
+
+/** The local marker is scoped to a verified sessionStorage login lifecycle.
+ * It is not an authorization credential or server-side timeout. No duplicated
+ * bearer, account identity or shared localStorage. Unexpected marker changes
+ * cannot grant a live App more time. */
+export function captureAdminIdleLease(ownsStorage: () => boolean, role: "admin" | "staff"): {
+  lastActivity: number; owns: () => boolean; persist: (last: number) => boolean;
+} | null {
+  if (typeof window === "undefined" || (role !== "admin" && role !== "staff")) return null;
+  function current(): boolean {
+    try { return ownsStorage() === true; } catch { return false; }
+  }
+  if (!current()) return null;
+  const session = getAuthSession<{ role?: unknown }>();
+  let expected = read(window.sessionStorage, ADMIN_IDLE_KEY);
+  if (!expected || !session.token || session.user?.role !== role || !current()) return null;
+  let marker: { v: number; generation: string; role: string; loginTime: string; lastActivity: number };
+  try { marker = JSON.parse(expected); } catch { return null; }
+  if (!marker || typeof marker !== "object" || Array.isArray(marker) ||
+      Object.keys(marker).sort().join(",") !== "generation,lastActivity,loginTime,role,v" ||
+      marker.v !== 1 || marker.role !== role ||
+      typeof marker.generation !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(marker.generation) ||
+      typeof marker.loginTime !== "string" || !/^[0-9]+$/.test(marker.loginTime) ||
+      marker.loginTime !== session.loginTime || !Number.isSafeInteger(Number(marker.loginTime)) ||
+      Number(marker.loginTime) <= 0 || !Number.isSafeInteger(marker.lastActivity) ||
+      marker.lastActivity < Number(marker.loginTime)) return null;
+  let dead = false;
+  function owns(): boolean {
+    if (dead || !current()) { dead = true; return false; }
+    const storage = getAuthSession<{ role?: unknown }>();
+    if (storage.user?.role !== role || storage.loginTime !== marker.loginTime ||
+        read(window.sessionStorage, ADMIN_IDLE_KEY) !== expected || !current()) {
+      dead = true;
+      return false;
+    }
+    return true;
+  }
+  function persist(last: number): boolean {
+    if (!owns() || !Number.isSafeInteger(last) || last < marker.lastActivity) return false;
+    const next = { ...marker, lastActivity: last };
+    const serialized = JSON.stringify(next);
+    write(window.sessionStorage, ADMIN_IDLE_KEY, serialized);
+    if (read(window.sessionStorage, ADMIN_IDLE_KEY) !== serialized || !current()) {
+      dead = true;
+      return false;
+    }
+    marker = next;
+    expected = serialized;
+    return true;
+  }
+  return { lastActivity: marker.lastActivity, owns, persist };
 }
 
 export function setStoredUser<TUser>(user: TUser): void {
@@ -210,6 +278,7 @@ export function clearAuthSession(): void {
   remove(window.sessionStorage, AUTH_TOKEN_KEY);
   remove(window.sessionStorage, CURRENT_USER_KEY);
   remove(window.sessionStorage, LOGIN_TIME_KEY);
+  remove(window.sessionStorage, ADMIN_IDLE_KEY);
   remove(window.localStorage, AUTH_TOKEN_KEY);
   remove(window.localStorage, CURRENT_USER_KEY);
   remove(window.localStorage, LOGIN_TIME_KEY);
