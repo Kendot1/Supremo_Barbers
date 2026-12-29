@@ -178,7 +178,7 @@ export function AdminWorkspace({
         </div>
       )}
 
-      {activeSection === "customers" && <WorkspacePage title="Customer relationships" copy="Search customer records, understand visit history, and keep service personal." icon={Users}><UserManagement /></WorkspacePage>}
+      {activeSection === "customers" && <WorkspacePage title="Customer relationships" copy="Search loaded customer accounts and view available join dates and account status." icon={Users}><UserManagement /></WorkspacePage>}
       {activeSection === "barbers" && <WorkspacePage title="The barber roster" copy="Manage the people, availability, and craft behind every appointment." icon={UserCog}><BarberModule appointments={appointments} /></WorkspacePage>}
       {activeSection === "services" && <WorkspacePage title="Service menu" copy="Keep pricing and service duration clear for both customers and the floor." icon={Scissors}><ServicesModule user={user} onBookService={() => setActiveSection("bookings")} /></WorkspacePage>}
       {activeSection === "bookings" && <WorkspacePage title="Appointment desk" copy="Create, assign, filter, and update the schedule from one operational view." icon={CalendarDays}><BookingReservationModule appointments={appointments} onUpdateAppointments={onUpdateAppointments} onRefreshAppointments={onRefreshAppointments} adminUser={user} /></WorkspacePage>}
