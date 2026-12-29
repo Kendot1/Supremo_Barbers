@@ -16,8 +16,6 @@ import { toast } from "sonner";
 import API from "../../services/api.service";
 import { ImageUploadTest } from "../../devtools/ImageUploadTest";
 import { Alert, AlertDescription } from "../../components/ui/alert";
-import { convertToCSV } from "../../utils/exportUtils";
-import { ZipWriter, BlobWriter, TextReader } from "@zip.js/zip.js";
 
 export function SystemSettings() {
   const [settings, setSettings] = useState({
@@ -83,75 +81,6 @@ export function SystemSettings() {
       console.error('Error saving settings:', error);
       setIsConnected(false);
       toast.error("Failed to save settings to database");
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleCreateBackup = async () => {
-    try {
-      // Use standard default password for automated creation
-      const password = "Supremo_Backup_Admin";
-      
-      setIsSaving(true);
-      toast.info("Gathering database files...", { id: "backup-toast" });
-
-      // Fetch all system data
-      const [users, barbers, appointments, services, reviews, payments, logsData] = await Promise.all([
-        API.users.getAll().catch(() => []),
-        API.barbers.getAll().catch(() => []),
-        API.appointments.getAll().catch(() => []),
-        API.services.getAll().catch(() => []),
-        API.reviews.getAll().catch(() => []),
-        API.payments.getAll().catch(() => []),
-        API.auditLogs.getAll().catch(() => [])
-      ]);
-
-      const zipWriter = new ZipWriter(new BlobWriter("application/zip"), {
-        password: password,
-        zipCrypto: true, // Crucial for native Windows Explorer compatibility
-      });
-
-      toast.loading("Compressing and locking database...", { id: "backup-toast" });
-
-      // Helper to dynamically convert to CSV based on the object's keys
-      const addCsvToZip = async (filename: string, dataArray: any[]) => {
-        if (!dataArray || dataArray.length === 0) return;
-        const headers = Object.keys(dataArray[0]);
-        const csvString = convertToCSV(dataArray, headers);
-        await zipWriter.add(filename, new TextReader(csvString));
-      };
-
-      await addCsvToZip("users.csv", users);
-      await addCsvToZip("barbers.csv", barbers);
-      await addCsvToZip("appointments.csv", appointments);
-      await addCsvToZip("services.csv", services);
-      await addCsvToZip("reviews.csv", reviews);
-      await addCsvToZip("payments.csv", payments);
-      await addCsvToZip("audit_logs.csv", logsData);
-
-      // Add settings as JSON metadata
-      const settingsData = {
-        version: "3.0-zip-encrypted",
-        timestamp: new Date().toISOString(),
-        settings
-      };
-      await zipWriter.add("system_settings.json", new TextReader(JSON.stringify(settingsData, null, 2)));
-      
-      const blob = await zipWriter.close();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `supremo-database-secure-${new Date().toISOString().split('T')[0]}.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      
-      toast.success("Password-Protected ZIP Database created successfully!", { id: "backup-toast" });
-    } catch (err) {
-      console.error(err);
-      toast.error("Failed to create locked zip backup", { id: "backup-toast" });
     } finally {
       setIsSaving(false);
     }
@@ -274,7 +203,7 @@ export function SystemSettings() {
             <div>
               <CardTitle>Database & Backups</CardTitle>
               <CardDescription>
-                Manage system data and export backup configurations
+                Browser backup availability and restore information
               </CardDescription>
             </div>
           </div>
@@ -282,14 +211,14 @@ export function SystemSettings() {
         <CardContent className="space-y-4">
           <div className="flex flex-col sm:flex-row items-center gap-4 py-2">
             <div className="flex-1 space-y-1">
-              <Label>Export Backup</Label>
-              <p className="text-sm text-slate-500">
-                Download a Password-Locked ZIP file containing .csv files of every database table.
+              <Label>Export Backup (unavailable)</Label>
+              <p id="backup-export-unavailable" className="text-sm text-slate-500">
+                Browser backup export is unavailable until a secure, authorized backup process is verified. No database data is exported here.
               </p>
             </div>
-            <Button onClick={handleCreateBackup} variant="outline" disabled={isSaving}>
+            <Button type="button" variant="outline" disabled aria-describedby="backup-export-unavailable">
               <Download className="w-4 h-4 mr-2" />
-              Download Config
+              Backup unavailable
             </Button>
           </div>
           <Separator />
