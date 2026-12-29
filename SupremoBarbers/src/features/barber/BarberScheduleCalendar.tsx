@@ -12,9 +12,47 @@ interface BarberScheduleCalendarProps {
   barberName: string;
 }
 
+// The appointed price and deposit fields describe recorded amounts, not
+// evidence of funds received. App's downPaymentPaid/remainingBalance and
+// default UI paymentStatus are derived projections, not payment receipts.
+function calendarRecordedAmount(value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return "Not recorded";
+  const cents = Math.round(value * 100);
+  if (!Number.isSafeInteger(cents) || value !== cents / 100) return "Not recorded";
+  return "₱" + (cents / 100).toFixed(2);
+}
+
+function calendarPaymentReadout(appointment: Appointment | null) {
+  const recordedStatus: unknown = appointment?.payment_status;
+  const displayStatus: unknown = appointment?.paymentStatus;
+  let status = "Not recorded";
+  let expectedDisplay: string | null = null;
+  switch (recordedStatus) {
+    case "pending": status = "Pending (recorded)"; expectedDisplay = "pending"; break;
+    case "partial": status = "Partial (recorded)"; expectedDisplay = "pending"; break;
+    case "paid": status = "Paid (recorded)"; expectedDisplay = "verified"; break;
+    case "verified": status = "Verified (recorded)"; expectedDisplay = "verified"; break;
+    case "refunded": status = "Refunded (recorded)"; expectedDisplay = "rejected"; break;
+    case "rejected": status = "Rejected (recorded)"; expectedDisplay = "rejected"; break;
+    default:
+      if (recordedStatus !== undefined && recordedStatus !== null) status = "Unrecognized status";
+  }
+  if (expectedDisplay !== null && displayStatus !== undefined &&
+      displayStatus !== recordedStatus && displayStatus !== expectedDisplay) {
+    status = "Inconsistent status";
+  }
+  return {
+    total: calendarRecordedAmount(appointment?.total_amount),
+    deposit: calendarRecordedAmount(appointment?.down_payment),
+    balance: calendarRecordedAmount(appointment?.remaining_amount),
+    status,
+  };
+}
+
 export function BarberScheduleCalendar({ appointments, barberName }: BarberScheduleCalendarProps) {
   const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null);
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
+  const paymentReadout = calendarPaymentReadout(selectedAppointment);
 
   return (
     <>
@@ -115,46 +153,27 @@ export function BarberScheduleCalendar({ appointments, barberName }: BarberSched
                 </h4>
                 <div className="grid grid-cols-2 gap-3 pl-6">
                   <div>
-                    <p className="text-xs text-[#87765E]">Total Price</p>
-                    <p className="text-sm text-[#5C4A3A]">₱{selectedAppointment.price}</p>
+                    <p className="text-xs text-[#87765E]">Recorded total price</p>
+                    <p className="text-sm text-[#5C4A3A]">{paymentReadout.total}</p>
                   </div>
-                  {selectedAppointment.downPaymentPaid && (() => {
-                    const price = Number(selectedAppointment.price || 0);
-                    const dp = Number((selectedAppointment as any).down_payment) || (price * 0.5);
-                    const rem = price - dp;
-                    return (
-                      <>
-                        <div>
-                          <p className="text-xs text-[#87765E]">Down Payment</p>
-                          <p className="text-sm text-green-600">₱{dp.toFixed(2)}</p>
-                        </div>
-                        {rem > 0 && (
-                          <div>
-                            <p className="text-xs text-[#87765E]">Remaining Balance</p>
-                            <p className="text-sm text-orange-600">
-                              ₱{rem.toFixed(2)}
-                            </p>
-                          </div>
-                        )}
-                      </>
-                    );
-                  })()}
-                  {selectedAppointment.paymentStatus && (
-                    <div>
-                      <p className="text-xs text-[#87765E]">Payment Status</p>
-                      <Badge
-                        className={`${selectedAppointment.paymentStatus === 'verified'
-                            ? 'bg-green-500 hover:bg-green-600'
-                            : selectedAppointment.paymentStatus === 'rejected'
-                              ? 'bg-red-500 hover:bg-red-600'
-                              : 'bg-orange-500 hover:bg-orange-600'
-                          } text-white capitalize text-xs`}
-                      >
-                        {selectedAppointment.paymentStatus}
-                      </Badge>
-                    </div>
-                  )}
+                  <div>
+                    <p className="text-xs text-[#87765E]">Requested deposit (recorded)</p>
+                    <p className="text-sm text-[#5C4A3A]">{paymentReadout.deposit}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-[#87765E]">Scheduled balance (recorded)</p>
+                    <p className="text-sm text-[#5C4A3A]">{paymentReadout.balance}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-[#87765E]">Payment status (recorded)</p>
+                    <Badge variant="outline" className="text-[#5C4A3A] border-[#E8DCC8] text-xs">
+                      {paymentReadout.status}
+                    </Badge>
+                  </div>
                 </div>
+                <p className="text-xs text-[#87765E] pl-6">
+                  These are recorded amounts and status, not confirmation of funds received, refunded, or settled.
+                </p>
               </div>
 
               {/* Loyalty Points */}
