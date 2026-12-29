@@ -1,17 +1,23 @@
 import { LoadingFallback } from "./components/feedback/LoadingFallback";
 import { ErrorBoundary } from "./components/feedback/ErrorBoundary";
 import { AIChatbot } from "./features/chat/AIChatbot";
-import { lazy, Suspense, useState, useEffect, useCallback, useMemo, startTransition } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Toaster } from "sonner";
 import { toast } from "sonner";
 import API from "./services/api.service";
 import { logUserLogout } from "./services/audit-notification.service";
 import { logAppointmentCreated } from "./services/audit-notification.service";
 import {
+  captureStoredAuthRequestFence,
   clearAuthSession,
   getAuthSession,
   setStoredUser,
 } from "./utils/authStorage";
+
+import {
+  type AppScope, type AppAttempt,
+  createAppSessionFence, matchesAppIdentity, reduceScopedState, verifyAppSession,
+} from "./utils/appSessionFence";
 
 // Lazy load heavy components for code splitting
 // Note: These components use named exports, so we need to wrap them for lazy loading
@@ -23,119 +29,172 @@ const CustomerDashboard = lazy(() => import("./features/customer/CustomerWorkspa
 const TermsAndConditions = lazy(() => import("./features/legal/TermsAndConditions").then(module => ({ default: module.TermsAndConditions })));
 const PrivacyPolicy = lazy(() => import("./features/legal/PrivacyPolicy").then(module => ({ default: module.PrivacyPolicy })));
 
-import type { Appointment, Notification, User, UserRole } from "./types/domain";
+import type { Appointment, Notification, User } from "./types/domain";
 
 type View = "landingpage" | "login" | "register" | "terms" | "privacy";
 
+// Same explicit build flag as API service. There is no approved local verifier.
+const USE_LOCAL_BACKEND = Boolean((import.meta as ImportMeta & { env?: { VITE_USE_LOCAL_BACKEND?: string } }).env?.VITE_USE_LOCAL_BACKEND === 'true');
+type ScopedSession = { scope: AppScope; user: User; appointments: Appointment[]; notifications: Notification[] };
+const EMPTY_APPOINTMENTS: Appointment[] = [];
+const EMPTY_NOTIFICATIONS: Notification[] = [];
+function sessionChanged(): Error {
+  return new Error("Session changed. Please sign in again.");
+}
+// A retired App can dispose its own screen without owning the credential
+// currently in storage. Recheck the exact captured storage generation at the
+// synchronous clear (including after optional telemetry); never clear by user ID.
+function clearOwnedAppStorage(owns: (() => boolean) | null): boolean {
+  try {
+    if (!owns || owns() !== true) return false;
+    clearAuthSession();
+    return true;
+  } catch { return false; }
+}
+function errorStatus(error: unknown): number | undefined {
+  if (error && typeof error === "object") {
+    const status = (error as { status?: unknown }).status;
+    if (typeof status === "number") return status;
+  }
+  return undefined;
+}
+
 function App() {
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const authority = useRef(createAppSessionFence()).current;
+  const [session, setSession] = useState<ScopedSession | null>(null);
+  const activeScope = session?.scope ?? null;
+  const currentUser = session?.user ?? null;
+  const appointments = session?.appointments ?? EMPTY_APPOINTMENTS;
+  const notifications = session?.notifications ?? EMPTY_NOTIFICATIONS;
+  const [guestRevision, setGuestRevision] = useState(0);
   const [currentView, setCurrentView] = useState<View>("landingpage");
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [authToken, setAuthToken] = useState<string | null>(null);
   const [preSelectedServiceId, setPreSelectedServiceId] = useState<string | null>(null);
   const [preSelectedServiceIds, setPreSelectedServiceIds] = useState<string[]>([]);
 
-  // Handle logout - Memoized to prevent recreation - Optimized for instant response
-  const handleLogout = useCallback(async () => {
-    // Prevent double execution
-    if ((window as any).__isLoggingOut) return;
-    (window as any).__isLoggingOut = true;
-    
-    // Store user info for background logging before clearing
-    const userToLog = currentUser;
-
-    // IMMEDIATELY clear UI state first (instant response < 0.1s)
-    setCurrentUser(null);
+  // Close local authority synchronously before any deferred work. A stale
+  // dashboard callback cannot close a replacement session.
+  const closeScope = useCallback((scope: AppScope, userToLog?: User) => {
+    const wasCurrent = authority.isCurrent(scope);
+    const nextGuestRevision = authority.retire(scope);
+    if (nextGuestRevision === null) return false;
+    setSession(prev => prev?.scope === scope ? null : prev);
     setCurrentView("landingpage");
-    setAppointments([]);
-    setNotifications([]);
-    setAuthToken(null);
-
-    // Clear the session immediately. The helper also removes legacy persistent credentials.
-    clearAuthSession();
-
-    // Background operations (don't await - fire and forget)
-    Promise.all([
-      // Log user logout in background
-      userToLog ? logUserLogout(userToLog.id, userToLog.role, userToLog.name, userToLog.email).catch(err => {
-        console.error('Failed to log logout:', err);
-      }) : Promise.resolve(),
-      // Logout API call in background
-      authToken ? API.auth.logout().catch(err => {
-        console.error('Logout API error:', err);
-      }) : Promise.resolve()
-    ]).finally(() => {
-      // Clear flag after a short delay
-      setTimeout(() => {
-        (window as any).__isLoggingOut = false;
-      }, 500);
-    });
-  }, [currentUser, authToken]);
-
-  // Load user from localStorage on mount
-  useEffect(() => {
-    const validateAndLoadUser = async () => {
-      const {
-        user: storedUser,
-        token: storedToken,
-        loginTime,
-      } = getAuthSession<User>();
-
-      // IMPORTANT: Clear invalid tokens immediately
-      if (storedToken) {
-        // Check if token is obviously invalid (too short, malformed, etc.)
-        if (storedToken.length < 100) {
-          console.warn('⚠️ Invalid/corrupted token detected during app init, clearing...');
-          clearAuthSession();
-          setIsLoading(false);
-          return;
-        }
+    setGuestRevision(nextGuestRevision);
+    setPreSelectedServiceId(null);
+    setPreSelectedServiceIds([]);
+    setIsLoading(false);
+    // One existing unverified report may start while the old bearer is still
+    // current. Do not await, retry or report it as a confirmed logout.
+    try {
+      if (wasCurrent && userToLog && matchesAppIdentity(userToLog, scope.identity)) {
+        void logUserLogout(userToLog.id, userToLog.role as 'customer' | 'barber' | 'admin',
+          userToLog.name, userToLog.email).catch(() => {});
       }
+    } finally {
+      // API.auth.logout is itself only this local clear. No server revocation.
+      if (wasCurrent) clearOwnedAppStorage(scope.storedFence);
+    }
+    return true;
+  }, [authority]);
 
-      if (storedUser && storedToken) {
-        try {
-          // Check if login was recent (within last 5 minutes)
-          const isRecentLogin = loginTime && (Date.now() - parseInt(loginTime)) < 5 * 60 * 1000;
+  const checkScope = useCallback((scope: AppScope | null): scope is AppScope => {
+    if (!authority.owns(scope)) return false;
+    if (!authority.isCurrent(scope)) {
+      closeScope(scope);
+      return false;
+    }
+    return true;
+  }, [authority, closeScope]);
 
-          if (isRecentLogin) {
-            // Trust the token for recent logins (faster)
-            setCurrentUser(storedUser);
-            setAuthToken(storedToken);
-            fetchUserData(storedUser.id, storedUser.role);
-          } else {
-            // Validate token for older sessions
-            try {
-              const verifyResult = await API.auth.verify();
-              if (verifyResult && verifyResult.user) {
-                // Token is valid, update user data
-                setCurrentUser(verifyResult.user);
-                setAuthToken(storedToken);
-                // Fetch data in background, don't block initial render
-                fetchUserData(verifyResult.user.id, verifyResult.user.role);
-              } else {
-                // Token invalid, clear storage silently
-                clearAuthSession();
-              }
-            } catch (verifyError) {
-              // If verification fails, clear the stored data silently
-              // This handles expired or invalid tokens gracefully
-              console.warn('⚠️ Token verification failed, clearing stored credentials');
-              clearAuthSession();
-            }
-          }
-        } catch (error) {
-          console.error('Error parsing stored user:', error);
-          clearAuthSession();
-        }
+  const commitScope = useCallback((scope: AppScope, update: (state: ScopedSession) => ScopedSession) => {
+    if (!checkScope(scope)) return false;
+    setSession(prev => reduceScopedState(prev, scope, update));
+    return true;
+  }, [checkScope]);
+
+  const handleScopeError = useCallback((scope: AppScope, error: unknown, profile = false) => {
+    if (!checkScope(scope)) return false;
+    const status = errorStatus(error);
+    // Do not infer auth failure from arbitrary message text or unrelated 403.
+    if (status === 401 || (profile && status === 404)) {
+      if (closeScope(scope)) toast.error("Session Expired", { description: "Please sign in again." });
+      return false;
+    }
+    return true;
+  }, [checkScope, closeScope]);
+
+  const handleLogout = useCallback(async () => {
+    if (activeScope) closeScope(activeScope, currentUser ?? undefined);
+  }, [activeScope, currentUser, closeScope]);
+
+  // Recent stored login is not verification. Both boot and the existing
+  // completed LoginPage handoff must pass exact current bearer/user binding.
+  const adoptVerifiedSession = useCallback(async (attempt: AppAttempt, handoff?: User) => {
+    if (!authority.isPending(attempt)) return;
+    let ownsAttemptStorage: (() => boolean) | null = null;
+    try {
+      const initial = getAuthSession<User>();
+      // Even local-mode refusal must never wipe a later login. A tokenless
+      // fragment has no request fence; it cannot authorize destructive cleanup.
+      ownsAttemptStorage = typeof initial.token === "string" && initial.token.length > 0 ? captureStoredAuthRequestFence(initial.token) : null;
+      if (!authority.bindPendingStorage(attempt, ownsAttemptStorage)) return;
+      if (USE_LOCAL_BACKEND) throw new Error("Local session verification unavailable");
+      const verified = await verifyAppSession(authority, attempt, {
+        read: () => getAuthSession<User>(),
+        capture: captureStoredAuthRequestFence,
+        verify: () => API.auth.verify(),
+        profile: id => API.users.getById(id),
+        write: user => setStoredUser(user),
+      }, handoff);
+      if (!authority.isPending(attempt)) return;
+      if (!verified) {
+        authority.cancel(attempt);
+        setIsLoading(false);
+        return;
       }
-
+      const scope = authority.activate(attempt, verified.identity, verified.storedFence);
+      if (!scope) throw sessionChanged();
+      setSession({ scope, user: verified.user, appointments: [], notifications: [] });
+      setGuestRevision(authority.guestRevision());
       setIsLoading(false);
-    };
+    } catch {
+      // A retired boot/login attempt must never clear a newer session.
+      if (!authority.cancel(attempt)) return;
+      const clearedOwnStorage = clearOwnedAppStorage(ownsAttemptStorage);
+      setIsLoading(false);
+      if (handoff !== undefined && clearedOwnStorage) toast.error("Could not verify session. Please sign in again.");
+    }
+  }, [authority]);
 
-    validateAndLoadUser();
-  }, []);
+  useEffect(() => {
+    const revision = authority.guestRevision();
+    setGuestRevision(revision);
+    const attempt = authority.begin(revision);
+    if (attempt) void adoptVerifiedSession(attempt);
+    return () => authority.detach();
+  }, [authority, adoptVerifiedSession]);
+
+  const navigateGuest = useCallback((view: View, expectedRevision: number) => {
+    // A guest view alone owns no credentials. If it cancels a pending
+    // attempt, it may clear only the storage that attempt captured.
+    const ownsCancelledStorage = authority.pendingStorage();
+    const revision = authority.navigate(expectedRevision);
+    if (revision === null) return false;
+    clearOwnedAppStorage(ownsCancelledStorage);
+    setGuestRevision(revision);
+    setCurrentView(view);
+    setIsLoading(false);
+    return true;
+  }, [authority]);
+
+  const handleLogin = useCallback(async (user: User) => {
+    if (currentView !== "login" && currentView !== "register") return;
+    const attempt = authority.begin(guestRevision);
+    if (!attempt) return;
+    setIsLoading(true);
+    await adoptVerifiedSession(attempt, user);
+  }, [authority, guestRevision, currentView, adoptVerifiedSession]);
 
   // Helper function to transform appointment data from API to UI format
   // Memoized to prevent recreation on every render
@@ -243,420 +302,283 @@ function App() {
     return dbData;
   }, []);
 
-  // Fetch all appointments when user logs in
-  // Memoized to prevent recreation on every render
-  const fetchAppointments = useCallback(async (userId?: string, userRole?: UserRole) => {
+  // Every entry and post-await continuation is bound to the exact App scope.
+  const fetchAppointments = useCallback(async (scope: AppScope) => {
+    if (!checkScope(scope)) return;
+    const { id: userId, role: userRole } = scope.identity;
     try {
       let fetchedAppointments: any[];
-
       if (userRole === 'admin' || userRole === 'staff') {
-        // Admin and operations staff see all appointments
         fetchedAppointments = await API.appointments.getAll();
-      } else if (userRole === 'barber' && userId) {
-
+      } else if (userRole === 'barber') {
         try {
-          // Look up the barber profile to get the barber record ID
           const barberProfile = await API.barbers.getByUserId(userId);
-          if (barberProfile && barberProfile.id) {
-
-            fetchedAppointments = await API.appointments.getByBarberId(barberProfile.id);
-          } else {
-            console.warn('📅 No barber profile found for user:', userId, '- fetching by user ID fallback');
-            fetchedAppointments = await API.appointments.getByBarberId(userId);
-          }
+          if (!checkScope(scope)) return;
+          fetchedAppointments = await API.appointments.getByBarberId(barberProfile?.id || userId);
         } catch (barberLookupError) {
-          console.warn('📅 Barber profile lookup failed, using user ID as fallback:', barberLookupError);
+          if (!handleScopeError(scope, barberLookupError)) return;
+          // Preserve the existing same-scope fallback only for a live scope.
           fetchedAppointments = await API.appointments.getByBarberId(userId);
         }
-      } else if (userRole === 'customer' && userId) {
-        // Customer sees only their appointments - use customer ID endpoint
-        fetchedAppointments = await API.appointments.getByCustomerId(userId);
       } else {
-        fetchedAppointments = [];
+        fetchedAppointments = await API.appointments.getByCustomerId(userId);
       }
-
-      // Transform appointments to include both database and legacy fields
-      // Filter out appointments with invalid UUID format (legacy data cleanup)
+      if (!checkScope(scope)) return;
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-      const validAppointments = fetchedAppointments.filter((apt: any) => {
-        if (!apt.id || !uuidRegex.test(apt.id)) {
-          console.warn('Filtering out appointment with invalid UUID:', apt.id);
-          return false;
-        }
-        return true;
-      });
-
-      const transformedAppointments = validAppointments.map(transformAppointment);
-
-
-      setAppointments(transformedAppointments);
+      const transformed = fetchedAppointments.filter((apt: any) => apt.id && uuidRegex.test(apt.id)).map(transformAppointment);
+      commitScope(scope, state => ({ ...state, appointments: transformed }));
     } catch (error) {
-      console.error('❌ Error fetching appointments:', error);
-      // Don't show toast on initial load - just set empty array
-      setAppointments([]);
+      if (!handleScopeError(scope, error)) return;
+      console.error("Error fetching appointments");
+      commitScope(scope, state => ({ ...state, appointments: [] }));
     }
-  }, [currentUser, transformAppointment]);
+  }, [checkScope, commitScope, handleScopeError, transformAppointment]);
 
-  // Fetch notifications for the current user
-  // Memoized to prevent recreation on every render
-  const fetchNotifications = useCallback(async (userId: string) => {
+  const fetchNotifications = useCallback(async (scope: AppScope) => {
+    if (!checkScope(scope)) return;
     try {
-      const fetchedNotifications = await API.notifications.getByUserId(userId);
-
-      // Filter out old test/demo notifications with specific service names
-      const filteredNotifications = fetchedNotifications.filter((notif: any) => {
+      const fetchedNotifications = await API.notifications.getByUserId(scope.identity.id);
+      if (!checkScope(scope)) return;
+      const filtered = fetchedNotifications.filter((notif: any) => {
         const message = notif.message || '';
-        // Remove old payment verified notifications for test services
-        if (notif.title?.includes('Payment Verified') &&
-          (message.includes('Beard Trim') ||
-            message.includes('Premium Cut') ||
-            message.includes('Gupit Supremo'))) {
-          return false;
-        }
-        return true;
+        return !(notif.title?.includes('Payment Verified') &&
+          (message.includes('Beard Trim') || message.includes('Premium Cut') || message.includes('Gupit Supremo')));
       });
-
-      setNotifications(filteredNotifications);
+      commitScope(scope, state => ({ ...state, notifications: filtered }));
     } catch (error) {
-      console.error('Error fetching notifications:', error);
-      // Don't show error toast - notifications are optional and might not be set up yet
-      // Just set empty array and continue
-      setNotifications([]);
+      if (!handleScopeError(scope, error)) return;
+      console.error("Error fetching notifications");
+      commitScope(scope, state => ({ ...state, notifications: [] }));
     }
-  }, []);
+  }, [checkScope, commitScope, handleScopeError]);
 
-  // Refresh user profile from database to get latest data (including avatarUrl)
-  const refreshUserProfile = useCallback(async (userId: string) => {
+  const refreshUserProfile = useCallback(async (scope: AppScope) => {
+    if (!checkScope(scope)) return;
     try {
-
-      const freshUserData = await API.users.getById(userId);
-
-
-      // Update current user state with fresh data
-      setCurrentUser(freshUserData);
-
-      // Update localStorage with fresh data
-      setStoredUser(freshUserData);
-
-
+      const freshUser = await API.users.getById(scope.identity.id);
+      if (!checkScope(scope)) return;
+      if (!matchesAppIdentity(freshUser, scope.identity)) {
+        if (closeScope(scope)) toast.error("Session changed. Please sign in again.");
+        return;
+      }
+      setStoredUser(freshUser);
+      // An authority-relevant profile change can retire the stored fence.
+      // Only a fresh verified boot/login may adopt a new scope.
+      if (!checkScope(scope)) return;
+      commitScope(scope, state => ({ ...state, user: freshUser }));
     } catch (error) {
-      console.error('❌ Error refreshing user profile:', error);
+      if (handleScopeError(scope, error, true)) console.error("Error refreshing user profile");
     }
-  }, []);
+  }, [checkScope, closeScope, commitScope, handleScopeError]);
 
-  // Fetch all user data
-  // Memoized to prevent recreation on every render
-  const fetchUserData = useCallback(async (userId: string, userRole: UserRole) => {
-    try {
-      // Refresh user profile first to get latest data (including avatarUrl)
-      refreshUserProfile(userId).catch(err =>
-        console.error('Error refreshing user profile:', err)
-      );
-
-      // Fetch appointments (priority), then notifications in background
-      // This speeds up perceived load time
-      fetchAppointments(userId, userRole).catch(err =>
-        console.error('Error fetching appointments:', err)
-      );
-
-      // Fetch notifications after a small delay to not block UI
-      setTimeout(() => {
-        fetchNotifications(userId).catch(err =>
-          console.error('Error fetching notifications:', err)
-        );
-      }, 100);
-    } catch (error) {
-      console.error('Error fetching user data:', error);
-    }
-  }, [refreshUserProfile, fetchAppointments, fetchNotifications]);
-
-  // Auto-refresh appointments and notifications for customers to see real-time updates
-  // Must be AFTER fetchAppointments and fetchNotifications are defined
   useEffect(() => {
-    if (!currentUser) return;
+    if (!activeScope || !checkScope(activeScope)) return;
+    const scope = activeScope;
+    void fetchAppointments(scope);
+    const delay = setTimeout(() => {
+      if (checkScope(scope)) void fetchNotifications(scope);
+    }, 100);
+    return () => clearTimeout(delay);
+  }, [activeScope, checkScope, fetchAppointments, fetchNotifications]);
 
-    // Set up polling interval (every 15 seconds for customers to catch payment verification updates)
-    const pollInterval = currentUser.role === 'customer' ? 15000 : 30000; // 15s for customers, 30s for others
-
+  // Existing refresh cadence is not idle expiry. Scope retirement also
+  // suppresses revocation callbacks/error notifications from the old session.
+  useEffect(() => {
+    if (!activeScope || !checkScope(activeScope)) return;
+    const scope = activeScope;
+    const { id, role } = scope.identity;
     const intervalId = setInterval(async () => {
-      // Check device revocation and account deactivation first
+      if (!checkScope(scope)) return;
       try {
-        const freshUser: any = await API.users.getById(currentUser.id);
-        if (freshUser) {
-          // Check for account deactivation
-          const isActive = freshUser.isActive !== false && freshUser.is_active !== false;
-          if (!isActive) {
-            console.warn('Session revoked by account deactivation');
-            handleLogout();
-            toast.error("Account Deactivated", { description: "Your account has been deactivated by an administrator. You have been logged out." });
-            return; // Stop processing updates
-          }
-
-          // Check device revocation
-          if (freshUser.deviceRevocationTs) {
-            const revocationTs = new Date(freshUser.deviceRevocationTs).getTime();
-            const loginTime = parseInt(getAuthSession().loginTime || '0', 10);
-            
-            if (loginTime > 0 && revocationTs > loginTime) {
-              console.warn('Session revoked by sign out from all devices');
-              handleLogout();
-              toast.error("Session Expired", { description: "You have been signed out because 'Sign out from all devices' was used." });
-              return; // Stop processing updates since we're logging out
-            }
-          }
-
-          // Check if current device was removed from the trusted device list
-          if (currentUser.role === 'customer') {
-            try {
-              const devices = await API.users.getDevices(currentUser.id);
-              const thisDevice = (devices || []).find(
-                (d: any) => d.userAgent === navigator.userAgent
-              );
-              // If the device was removed from the list, force logout
-              if (devices && devices.length > 0 && !thisDevice) {
-                // Device not found in the list — it was removed
-                const trustedKey = `trusted_device_${currentUser.email.toLowerCase()}`;
-                localStorage.removeItem(trustedKey);
-                localStorage.removeItem(`${trustedKey}_ts`);
-                console.warn('Current device removed from trusted list');
-                handleLogout();
-                toast.error("Device Removed", { description: "This device has been removed from your account. Please log in again." });
-                return;
-              }
-            } catch (deviceErr) {
-              // Don't block the flow if device check fails
-              console.warn('Device check error (non-critical):', deviceErr);
-            }
-          }
-        }
-      } catch (err: any) {
-        // If user not found (deleted), force logout
-        if (err?.message?.includes('not found') || err?.message?.includes('404') || err?.message?.includes('User not found')) {
-          console.warn('User account deleted, forcing logout');
-          handleLogout();
-          toast.error("Account Removed", { description: "Your account has been removed. You have been logged out." });
+        const freshUser: any = await API.users.getById(id);
+        if (!checkScope(scope)) return;
+        if (!matchesAppIdentity(freshUser, scope.identity)) {
+          if (closeScope(scope)) toast.error("Session Expired", { description: "Your account or role changed. Please sign in again." });
           return;
         }
-        console.error('Auto-refresh revocation check error:', err);
+        if (freshUser.deviceRevocationTs) {
+          const revocationTs = new Date(freshUser.deviceRevocationTs).getTime();
+          const loginTime = parseInt(getAuthSession().loginTime || '0', 10);
+          if (!checkScope(scope)) return;
+          if (loginTime > 0 && revocationTs > loginTime) {
+            if (closeScope(scope)) toast.error("Session Expired", { description: "You have been signed out because 'Sign out from all devices' was used." });
+            return;
+          }
+        }
+        if (role === 'customer') {
+          try {
+            const devices = await API.users.getDevices(id);
+            if (!checkScope(scope)) return;
+            const thisDevice = (devices || []).find((d: any) => d.userAgent === navigator.userAgent);
+            if (devices && devices.length > 0 && !thisDevice) {
+              const trustedKey = `trusted_device_${freshUser.email.toLowerCase()}`;
+              try {
+                localStorage.removeItem(trustedKey);
+                localStorage.removeItem(`${trustedKey}_ts`);
+              } catch { /* device rejection must still close the UI scope */ }
+              if (closeScope(scope)) toast.error("Device Removed", { description: "This device has been removed from your account. Please log in again." });
+              return;
+            }
+          } catch (deviceErr) {
+            if (!handleScopeError(scope, deviceErr)) return;
+            console.warn('Device check error (non-critical)');
+          }
+        }
+      } catch (error) {
+        if (!handleScopeError(scope, error, true)) return;
+        console.error("Auto-refresh revocation check error");
       }
-
-      // Refresh appointments to catch payment status changes
-      fetchAppointments(currentUser.id, currentUser.role).catch(err =>
-        console.error('Auto-refresh appointments error:', err)
-      );
-
-      // Refresh notifications
-      fetchNotifications(currentUser.id).catch(err =>
-        console.error('Auto-refresh notifications error:', err)
-      );
-    }, pollInterval);
-
+      if (!checkScope(scope)) return;
+      void fetchAppointments(scope);
+      void fetchNotifications(scope);
+    }, role === 'customer' ? 15000 : 30000);
     return () => clearInterval(intervalId);
-  }, [currentUser, fetchAppointments, fetchNotifications, handleLogout]);
+  }, [activeScope, checkScope, closeScope, fetchAppointments, fetchNotifications, handleScopeError]);
 
-  // Handle login - Memoized to prevent recreation
-  const handleLogin = useCallback(async (user: User) => {
-    setCurrentUser(user);
-    // Store user in localStorage for session persistence
-    setStoredUser(user);
-
-    // Fetch user's data from database in background (don't wait)
-    // This makes login instant while data loads in the background
-    fetchUserData(user.id, user.role);
-
-    // Removed frontend audit log since backend generates it
-  }, [fetchUserData]);
-
-  // Handle user updates - Memoized to prevent recreation
+  // Child callbacks cannot switch identity/role or write an unauthoritative
+  // profile to storage. Refresh from the existing same-user endpoint instead.
   const handleUserUpdate = useCallback((updatedUser: User) => {
-    setCurrentUser(updatedUser);
-    setStoredUser(updatedUser);
-  }, []);
+    const scope = activeScope;
+    if (!checkScope(scope)) return;
+    if (!matchesAppIdentity(updatedUser, scope.identity)) {
+      if (closeScope(scope)) toast.error("Session changed. Please sign in again.");
+      return;
+    }
+    void refreshUserProfile(scope);
+  }, [activeScope, checkScope, closeScope, refreshUserProfile]);
 
-  // Handle adding a new appointment
-  // Memoized to prevent recreation on every render
   const handleAddAppointment = useCallback(async (appointment: Appointment) => {
-
+    const scope = activeScope;
+    if (!checkScope(scope)) throw sessionChanged();
     try {
-      // Duplicate check: prevent same customer from booking same service if already active
       const activeStatuses = ['pending', 'confirmed', 'verified', 'upcoming'];
       const isDuplicate = appointments.some(apt => {
         const isCurrentCustomer = apt.userId === appointment.userId || apt.customer_id === appointment.customer_id;
         const isSameService = apt.service === appointment.service || apt.service_id === appointment.service_id;
-        const isActive = activeStatuses.includes(apt.status);
-        return isCurrentCustomer && isSameService && isActive;
+        return isCurrentCustomer && isSameService && activeStatuses.includes(apt.status);
       });
-
       if (isDuplicate) {
         toast.error(`You already have an active booking for ${appointment.service}. Please cancel or wait for it to complete.`);
         throw new Error('Duplicate appointment');
       }
-
-      // Create appointment (main operation)
-
       const createdAppointment = await API.appointments.create(appointment);
-
-
-      // Transform the returned appointment to include legacy fields for display
+      if (!checkScope(scope)) throw sessionChanged();
       const transformedAppointment = transformAppointment(createdAppointment);
-
-
-      // OPTIMISTIC UPDATE: Add to state immediately instead of refetching all
-      setAppointments(prev => {
-        const updated = [...prev, transformedAppointment];
-
-        return updated;
-      });
-
-      // Log appointment creation in background (don't block UI)
-      if (currentUser) {
-        logAppointmentCreated(
-          currentUser.id,
-          currentUser.role as 'customer' | 'barber' | 'admin',
-          currentUser.name,
-          currentUser.email,
-          createdAppointment.id,
-          {
+      if (!commitScope(scope, state => ({ ...state, appointments: [...state.appointments, transformedAppointment] }))) throw sessionChanged();
+      if (currentUser && matchesAppIdentity(currentUser, scope.identity) && checkScope(scope)) {
+        void logAppointmentCreated(
+          currentUser.id, currentUser.role as 'customer' | 'barber' | 'admin', currentUser.name, currentUser.email,
+          createdAppointment.id, {
             service: transformedAppointment.service || appointment.service || '',
             barber: transformedAppointment.barber || appointment.barber || '',
             barberId: transformedAppointment.barberId || transformedAppointment.barber_id || appointment.barberId || appointment.barber_id || '',
             date: transformedAppointment.date || appointment.date || '',
             time: transformedAppointment.time || appointment.time || '',
             price: transformedAppointment.price || appointment.price || 0,
-          }
-        ).then(() => {
-
-        }).catch(err => console.error('❌ Failed to log appointment creation:', err));
+          }, () => checkScope(scope)
+        ).catch(() => { if (checkScope(scope)) console.error("Failed to log appointment creation"); });
       }
-
-
-      // Return the created appointment with database ID
+      if (!checkScope(scope)) throw sessionChanged();
       return createdAppointment;
     } catch (error) {
-      console.error('❌ ERROR in handleAddAppointment:', error);
-      toast.error(`Failed to create appointment: ${error.message || 'Please try again'}`);
+      if (!handleScopeError(scope, error)) throw sessionChanged();
+      console.error("Error creating appointment");
+      toast.error("Failed to create appointment. Please try again.");
       throw error;
     }
-  }, [currentUser, transformAppointment, appointments]);
+  }, [activeScope, appointments, currentUser, checkScope, commitScope, handleScopeError, transformAppointment]);
 
-  // Handle updating appointments
-  // Memoized to prevent recreation on every render
   const handleUpdateAppointments = useCallback(async (updatedAppointments: Appointment[]) => {
-    // OPTIMISTIC UPDATE: Update React state immediately so UI reflects changes instantly
-    setAppointments(updatedAppointments);
-
+    const scope = activeScope;
+    if (!checkScope(scope)) throw sessionChanged();
+    if (!commitScope(scope, state => ({ ...state, appointments: updatedAppointments }))) throw sessionChanged();
     try {
-      // Find the appointment that was updated
       const changedAppointments = updatedAppointments.filter(apt => {
         const existing = appointments.find(a => a.id === apt.id);
         return !existing || JSON.stringify(existing) !== JSON.stringify(apt);
       });
-
-      // Update each changed appointment in the database
       for (const apt of changedAppointments) {
-        // Validate UUID format before updating
+        if (!checkScope(scope)) throw sessionChanged();
         const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-        if (!uuidRegex.test(apt.id)) {
-          console.warn(`Skipping update for appointment with invalid UUID: ${apt.id}`);
-          continue;
-        }
-
-        const dbData = transformAppointmentToDatabase(apt);
-        await API.appointments.update(apt.id, dbData);
+        if (!uuidRegex.test(apt.id)) continue;
+        await API.appointments.update(apt.id, transformAppointmentToDatabase(apt));
+        if (!checkScope(scope)) throw sessionChanged();
       }
-
-      // Background refresh to ensure full sync with database
-      if (currentUser) {
-        fetchAppointments(currentUser.id, currentUser.role).catch(err =>
-          console.error('Background refresh error:', err)
-        );
-      }
-
-      // No generic toast here — callers provide context-specific messages
-
+      if (!checkScope(scope)) throw sessionChanged();
+      void fetchAppointments(scope);
     } catch (error) {
-      console.error('Error updating appointments:', error);
-
-      // Revert optimistic update on failure by re-fetching from DB
-      if (currentUser) {
-        fetchAppointments(currentUser.id, currentUser.role).catch(err =>
-          console.error('Revert refresh error:', err)
-        );
-      }
-
+      if (!handleScopeError(scope, error)) throw sessionChanged();
+      console.error("Error updating appointments");
+      void fetchAppointments(scope);
       throw error;
     }
-  }, [appointments, currentUser, fetchAppointments, transformAppointmentToDatabase]);
+  }, [activeScope, appointments, checkScope, commitScope, handleScopeError, fetchAppointments, transformAppointmentToDatabase]);
 
-  // Simple refresh function for appointment list
-  // Memoized to prevent recreation on every render
   const handleRefreshAppointments = useCallback(async () => {
-    if (currentUser) {
-      await fetchAppointments(currentUser.id, currentUser.role);
-    }
-  }, [currentUser, fetchAppointments]);
+    if (checkScope(activeScope)) await fetchAppointments(activeScope);
+  }, [activeScope, checkScope, fetchAppointments]);
 
-  // Handle adding a notification
-  // Memoized to prevent recreation on every render
   const handleAddNotification = useCallback(async (notification: Notification) => {
+    const scope = activeScope;
+    if (!checkScope(scope)) return;
     try {
       const createdNotification = await API.notifications.create(notification);
-      setNotifications(prev => [...prev, createdNotification]);
+      if (!checkScope(scope)) return;
+      commitScope(scope, state => ({ ...state, notifications: [...state.notifications, createdNotification] }));
     } catch (error) {
-      console.error('Error creating notification:', error);
+      if (handleScopeError(scope, error)) console.error("Error creating notification");
     }
-  }, []);
+  }, [activeScope, checkScope, commitScope, handleScopeError]);
 
-  // Handle marking notification as read
-  // Memoized to prevent recreation on every render
   const handleMarkNotificationAsRead = useCallback(async (notificationId: string) => {
+    const scope = activeScope;
+    if (!checkScope(scope)) return;
     try {
       await API.notifications.markAsRead(notificationId);
-      setNotifications(prev =>
-        prev.map(n => n.id === notificationId ? { ...n, isRead: true, read: true, readAt: new Date().toISOString() } : n)
-      );
+      if (!checkScope(scope)) return;
+      const readAt = new Date().toISOString();
+      commitScope(scope, state => ({ ...state, notifications: state.notifications.map(n => n.id === notificationId ? { ...n, isRead: true, read: true, readAt } : n) }));
     } catch (error) {
-      console.error('Error marking notification as read:', error);
+      if (handleScopeError(scope, error)) console.error("Error marking notification as read");
     }
-  }, []);
+  }, [activeScope, checkScope, commitScope, handleScopeError]);
 
-  // Handle marking all notifications as read
-  // Memoized to prevent recreation on every render
   const handleMarkAllNotificationsAsRead = useCallback(async (userId: string) => {
+    const scope = activeScope;
+    if (!checkScope(scope) || userId !== scope.identity.id) return;
     try {
       await API.notifications.markAllAsRead(userId);
-      setNotifications(prev =>
-        prev.map(n => n.userId === userId ? { ...n, isRead: true, read: true, readAt: new Date().toISOString() } : n)
-      );
+      if (!checkScope(scope)) return;
+      const readAt = new Date().toISOString();
+      commitScope(scope, state => ({ ...state, notifications: state.notifications.map(n => n.userId === userId ? { ...n, isRead: true, read: true, readAt } : n) }));
     } catch (error) {
-      console.error('Error marking all notifications as read:', error);
-      toast.error('Failed to mark all as read');
+      if (handleScopeError(scope, error)) toast.error('Failed to mark all as read');
     }
-  }, []);
+  }, [activeScope, checkScope, commitScope, handleScopeError]);
 
-  // Handle deleting a notification
-  // Memoized to prevent recreation on every render
   const handleDeleteNotification = useCallback(async (notificationId: string) => {
+    const scope = activeScope;
+    if (!checkScope(scope)) return;
     try {
       await API.notifications.delete(notificationId);
-      setNotifications(prev => prev.filter(n => n.id !== notificationId));
+      if (!checkScope(scope)) return;
+      commitScope(scope, state => ({ ...state, notifications: state.notifications.filter(n => n.id !== notificationId) }));
     } catch (error) {
-      console.error('Error deleting notification:', error);
-      toast.error('Failed to delete notification');
+      if (handleScopeError(scope, error)) toast.error('Failed to delete notification');
     }
-  }, []);
+  }, [activeScope, checkScope, commitScope, handleScopeError]);
 
-  // Handle clearing all notifications
-  // Memoized to prevent recreation on every render
   const handleClearAllNotifications = useCallback(async (userId: string) => {
+    const scope = activeScope;
+    if (!checkScope(scope) || userId !== scope.identity.id) return;
     try {
       await API.notifications.clearAll(userId);
-      setNotifications(prev => prev.filter(n => n.userId !== userId));
+      if (!checkScope(scope)) return;
+      commitScope(scope, state => ({ ...state, notifications: state.notifications.filter(n => n.userId !== userId) }));
     } catch (error) {
-      console.error('Error clearing notifications:', error);
-      toast.error('Failed to clear notifications');
+      if (handleScopeError(scope, error)) toast.error('Failed to clear notifications');
     }
-  }, []);
+  }, [activeScope, checkScope, commitScope, handleScopeError]);
 
   // Filter notifications for current user - Memoized to prevent re-computation
   // IMPORTANT: This must be called before any conditional returns (Rules of Hooks)
@@ -693,14 +615,13 @@ function App() {
         <>
           <Suspense fallback={<LoadingFallback />}>
             <LandingPage
-              onGetStarted={() => startTransition(() => setCurrentView("register"))}
-              onLogin={() => startTransition(() => setCurrentView("login"))}
+              onGetStarted={() => navigateGuest("register", guestRevision)}
+              onLogin={() => navigateGuest("login", guestRevision)}
               onServiceClick={(serviceId) => {
-                setPreSelectedServiceId(serviceId);
-                startTransition(() => setCurrentView("register"));
+                if (navigateGuest("register", guestRevision)) setPreSelectedServiceId(serviceId);
               }}
-              onNavigateToTerms={() => startTransition(() => setCurrentView("terms"))}
-              onNavigateToPrivacy={() => startTransition(() => setCurrentView("privacy"))}
+              onNavigateToTerms={() => navigateGuest("terms", guestRevision)}
+              onNavigateToPrivacy={() => navigateGuest("privacy", guestRevision)}
             />
           </Suspense>
           <AIChatbot currentUser={currentUser} />
@@ -713,7 +634,7 @@ function App() {
       return (
         <>
           <Suspense fallback={<LoadingFallback />}>
-            <TermsAndConditions onBack={() => startTransition(() => setCurrentView("landingpage"))} />
+            <TermsAndConditions onBack={() => navigateGuest("landingpage", guestRevision)} />
           </Suspense>
           <AIChatbot currentUser={currentUser} appointments={appointments} onAddAppointment={handleAddAppointment} />
           <Toaster />
@@ -725,7 +646,7 @@ function App() {
       return (
         <>
           <Suspense fallback={<LoadingFallback />}>
-            <PrivacyPolicy onBack={() => startTransition(() => setCurrentView("landingpage"))} />
+            <PrivacyPolicy onBack={() => navigateGuest("landingpage", guestRevision)} />
           </Suspense>
           <AIChatbot currentUser={currentUser} appointments={appointments} onAddAppointment={handleAddAppointment} />
           <Toaster />
@@ -737,8 +658,9 @@ function App() {
       <>
         <Suspense fallback={<LoadingFallback />}>
           <LoginPage
+            key={guestRevision}
             onLogin={handleLogin}
-            onBack={() => startTransition(() => setCurrentView("landingpage"))}
+            onBack={() => navigateGuest("landingpage", guestRevision)}
             defaultTab={
               currentView === "register" ? "register" : "login"
             }
@@ -756,6 +678,7 @@ function App() {
       return (
         <Suspense fallback={<LoadingFallback />}>
           <ImprovedSuperAdminDashboard
+            key={activeScope?.sequence}
             user={currentUser}
             onLogout={handleLogout}
             appointments={appointments}
@@ -776,6 +699,7 @@ function App() {
       return (
         <Suspense fallback={<LoadingFallback />}>
           <BarberDashboard
+            key={activeScope?.sequence}
             user={currentUser}
             onLogout={handleLogout}
             appointments={appointments}
@@ -790,6 +714,7 @@ function App() {
       return (
         <Suspense fallback={<LoadingFallback />}>
           <CustomerDashboard
+            key={activeScope?.sequence}
             user={currentUser}
             onLogout={handleLogout}
             appointments={appointments}
@@ -803,10 +728,10 @@ function App() {
             onClearAllNotifications={() => handleClearAllNotifications(currentUser.id)}
             onAddNotification={handleAddNotification}
             preSelectedServiceId={preSelectedServiceId}
-            onClearPreSelectedService={() => setPreSelectedServiceId(null)}
-            onSetPreSelectedService={(serviceId) => setPreSelectedServiceId(serviceId)}
+            onClearPreSelectedService={() => { if (checkScope(activeScope)) setPreSelectedServiceId(null); }}
+            onSetPreSelectedService={(serviceId) => { if (checkScope(activeScope)) setPreSelectedServiceId(serviceId); }}
             preSelectedServiceIds={preSelectedServiceIds}
-            onSetPreSelectedServiceIds={(serviceIds) => setPreSelectedServiceIds(serviceIds)}
+            onSetPreSelectedServiceIds={(serviceIds) => { if (checkScope(activeScope)) setPreSelectedServiceIds(serviceIds); }}
           />
         </Suspense>
       );
@@ -835,7 +760,7 @@ function App() {
   return (
     <>
       {renderDashboard()}
-      <AIChatbot currentUser={currentUser} appointments={appointments} onAddAppointment={handleAddAppointment} />
+      <AIChatbot key={activeScope?.sequence} currentUser={currentUser} appointments={appointments} onAddAppointment={handleAddAppointment} />
       <Toaster />
     </>
   );

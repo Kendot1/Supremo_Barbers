@@ -23,13 +23,15 @@ export interface DirectNotificationData {
 /**
  * Get all admin user IDs from database
  */
-export async function getAllAdminIds(): Promise<string[]> {
+export async function getAllAdminIds(isCurrent?: () => boolean): Promise<string[]> {
+  if (isCurrent && !isCurrent()) return [];
   try {
     const { data, error } = await supabase
       .from('users')
       .select('id')
       .eq('role', 'admin');
 
+    if (isCurrent && !isCurrent()) return [];
     if (error) {
       console.error('❌ Failed to fetch admin users:', error);
       return [];
@@ -39,6 +41,7 @@ export async function getAllAdminIds(): Promise<string[]> {
    
     return adminIds;
   } catch (error) {
+    if (isCurrent && !isCurrent()) return [];
     console.error('❌ Error fetching admin users:', error);
     return [];
   }
@@ -49,8 +52,10 @@ export async function getAllAdminIds(): Promise<string[]> {
  * If user_id is 'admin', sends notification to ALL admin users
  */
 export async function createDirectNotification(
-  notificationData: DirectNotificationData
+  notificationData: DirectNotificationData,
+  isCurrent?: () => boolean
 ): Promise<any> {
+  if (isCurrent && !isCurrent()) return null;
   try {
    
 
@@ -58,7 +63,8 @@ export async function createDirectNotification(
     let targetUserIds: string[] = [];
     if (notificationData.user_id === 'admin') {
      
-      const adminIds = await getAllAdminIds();
+      const adminIds = await getAllAdminIds(isCurrent);
+      if (isCurrent && !isCurrent()) return null;
       // Ensure unique IDs to prevent duplicate notifications
       targetUserIds = Array.from(new Set(adminIds));
       
@@ -97,10 +103,12 @@ export async function createDirectNotification(
     }));
 
     // Insert all notifications in one batch without .select() because RLS may block SELECT for anon users
+    if (isCurrent && !isCurrent()) return null;
     const { error } = await supabase
       .from('notifications')
       .insert(notifications);
 
+    if (isCurrent && !isCurrent()) return null;
     if (error) {
       console.error('❌ DIRECT SUPABASE: Error creating notification:', error);
       throw error;
@@ -110,6 +118,7 @@ export async function createDirectNotification(
 
     return true;
   } catch (error: any) {
+    if (isCurrent && !isCurrent()) return null;
     console.error('❌ DIRECT SUPABASE: Failed to create notification:', error);
     console.error('❌ DIRECT SUPABASE: Error details:', {
       message: error?.message,

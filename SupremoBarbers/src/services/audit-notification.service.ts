@@ -50,7 +50,8 @@ export async function createAuditLog(data: AuditLogData): Promise<void> {
 /**
  * Create a notification
  */
-export async function createNotification(data: NotificationData): Promise<void> {
+export async function createNotification(data: NotificationData, isCurrent?: () => boolean): Promise<void> {
+  if (isCurrent && !isCurrent()) return;
   try {
     
     // Try direct Supabase first to ensure it reaches the database
@@ -66,8 +67,9 @@ export async function createNotification(data: NotificationData): Promise<void> 
         action_url: data.actionUrl,
         action_label: data.actionLabel,
         actor_id: data.actorId,
-      });
+      }, isCurrent);
     } catch (directError) {
+      if (isCurrent && !isCurrent()) return;
       console.error('⚠️ Direct Supabase notification failed, trying API fallback:', directError);
       
       // Fallback to API service
@@ -85,6 +87,7 @@ export async function createNotification(data: NotificationData): Promise<void> 
       });
     }
   } catch (error) {
+    if (isCurrent && !isCurrent()) return;
     console.error('❌ Failed to create notification:', error);
     // Don't throw - notifications are optional
   }
@@ -106,8 +109,10 @@ export async function logAppointmentCreated(
     date: string;
     time: string;
     price: number;
-  }
+  },
+  isCurrent?: () => boolean
 ): Promise<void> {
+  if (isCurrent && !isCurrent()) return;
   // Create audit log
   await createAuditLog({
     userId,
@@ -122,6 +127,7 @@ export async function logAppointmentCreated(
     metadata: appointmentDetails,
   });
 
+  if (isCurrent && !isCurrent()) return;
   // Create notification for admin
   await createNotification({
     userId: 'admin', // Will be sent to all admins
@@ -134,8 +140,9 @@ export async function logAppointmentCreated(
     relatedType: 'appointment',
     actionUrl: '/appointments',
     actionLabel: 'View Appointments',
-  });
+  }, isCurrent);
 
+  if (isCurrent && !isCurrent()) return;
   // Create notification for barber
   await createNotification({
     userId: appointmentDetails.barberId,
@@ -147,7 +154,7 @@ export async function logAppointmentCreated(
     relatedType: 'appointment',
     actionUrl: '/appointments',
     actionLabel: 'View Appointments',
-  });
+  }, isCurrent);
 
 }
 
