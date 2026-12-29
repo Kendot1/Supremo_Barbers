@@ -63,6 +63,7 @@ import { toast } from "sonner";
 import { exportToCSV, formatDateForExport, formatCurrencyForExport } from "../../utils/exportUtils";
 import { Pagination } from "../../components/ui/pagination";
 import { sortRevenueRows } from "../../utils/revenueExportSorting";
+import { revenueDisplayLabels } from "../../utils/revenueDisplayLabels";
 import API from "../../services/api.service";
 
 // Utility function to parse date string without timezone issues
@@ -141,15 +142,6 @@ export function RevenueModule({
 
 
 
-  // Helper function to get barber name by ID
-  const getBarberName = (barberId: string): string => {
-    const barber = barbers.find((b) => b.id === barberId);
-    if (barber) {
-      return barber.name || barber.id;
-    }
-    return barberId;
-  };
-
   // Convert completed appointments to transactions with real names
   const transactions = useMemo(
     () =>
@@ -157,12 +149,9 @@ export function RevenueModule({
         .filter((a) => a.status === "completed")
         .map((a) => ({
           id: a.id,
-          serviceName:
-            a.service || a.service_name || "Unknown Service",
+          ...revenueDisplayLabels(a, barbers),
           price: a.price || a.total_amount || 0,
           date: getAppointmentDate(a),
-          barber: getBarberName(a.barber || a.barber_id || ""),
-          barberId: a.barber || a.barber_id || "",
         })),
     [appointments, barbers],
   );
