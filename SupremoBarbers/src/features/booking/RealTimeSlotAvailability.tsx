@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Card,
   CardContent,
@@ -29,9 +29,9 @@ import {
 import API from "../../services/api.service";
 import type { User as UserType, Appointment } from "../../types/domain";
 import { toast } from "sonner";
-import { isActiveAppointmentStatus } from "../../utils/appointmentRules";
+import { isActiveAppointmentStatus, isTerminalAppointmentStatus, parseDateOnly, parseTimeToMinutes } from "../../utils/appointmentRules";
 import { useManilaAppointmentClock } from "../../hooks/useManilaAppointmentClock";
-import { isFutureManilaSlot, isWithinManilaBookingDateRange, manilaBookingDateBounds } from "../../utils/bookingSlotWindow";
+import { bookingCivilDate, isFutureManilaSlot, isWithinManilaBookingDateRange, manilaBookingDateBounds } from "../../utils/bookingSlotWindow";
 
 interface BarberAvailability {
   dayOfWeek: number; // 0 = Sunday, 6 = Saturday
@@ -41,7 +41,20 @@ interface BarberAvailability {
 }
 
 interface BarberData extends UserType {
+  _id?: string;
+  status?: string;
   availability?: BarberAvailability[];
+}
+
+interface PreviewOccupancy {
+  explicitBarberId: string | null;
+  legacyBarber: string | null;
+  startMinutes: number;
+  duration: number;
+}
+
+interface ResolvedOccupancy extends PreviewOccupancy {
+  barberId: string;
 }
 
 interface TimeSlot {
@@ -53,38 +66,127 @@ interface TimeSlot {
   totalBarbers: number;
 }
 
+// Do not infer an empty day from a response whose row dates are missing or contradictory.
+function occupancyRowMatchesDate(row: Appointment, dateKey: string): boolean {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return false;
+  const dates = [row.date, row.appointment_date].filter(value => value !== undefined);
+  return dates.length > 0 && dates.every(value =>
+    typeof value === "string" && value === dateKey && parseDateOnly(value) !== null
+  ) && (isActiveAppointmentStatus(row.status) || isTerminalAppointmentStatus(row.status));
+}
+
+// A valid row must account for the occupied interval, not merely its date.
+// SQL may serialize time with zero seconds, as also supported by BookingFlow.
+function exactMinute(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const normalized = /^\d{2}:\d{2}:00$/.test(value) ? value.slice(0, -3) : value;
+  return parseTimeToMinutes(normalized);
+}
+
+function identity(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.trim() === value;
+}
+
+function normalizeActiveOccupancy(row: Appointment): PreviewOccupancy | null {
+  const clocks = [row.time, row.appointment_time].filter(value => value !== undefined).map(exactMinute);
+  const startMinutes = clocks[0];
+  if (startMinutes === undefined || startMinutes === null || !clocks.every(value => value === startMinutes)) return null;
+
+  const durations = [row.duration, row.service_duration].filter(value => value !== undefined);
+  const duration = durations[0];
+  if (typeof duration !== "number" || !Number.isFinite(duration) || duration <= 0 ||
+      !Number.isFinite(startMinutes + duration) || !durations.every(value => value === duration)) return null;
+
+  const ids = [row.barberId, row.barber_id].filter(value => value !== undefined);
+  if (!ids.every(identity) || (ids.length > 1 && !ids.every(id => id === ids[0]))) return null;
+  const explicitBarberId = ids[0] ?? null;
+  if (row.barber !== undefined && !identity(row.barber)) return null;
+  const legacyBarber = row.barber ?? null;
+  if (explicitBarberId === null && legacyBarber === null) return null;
+  return { explicitBarberId, legacyBarber, startMinutes, duration };
+}
+
+function rosterIdentity(row: { id?: unknown; _id?: unknown }): string | null {
+  const ids = [row.id, row._id].filter(value => value !== undefined);
+  if (!ids.length || !ids.every(identity) || !ids.every(id => id === ids[0])) return null;
+  return ids[0] as string;
+}
+
+// Explicit IDs control. A legacy-only ID/name must resolve to exactly one
+// loaded barber; contradictory or unresolvable references are not free time.
+function resolveOccupancy(rows: PreviewOccupancy[], barbers: BarberData[]): ResolvedOccupancy[] | null {
+  const resolved: ResolvedOccupancy[] = [];
+  for (const row of rows) {
+    const matches = row.legacyBarber === null ? [] : barbers.filter(barber =>
+      barber.id === row.legacyBarber || barber.name === row.legacyBarber);
+    let barberId = row.explicitBarberId;
+    if (barberId !== null) {
+      if (!barbers.some(barber => barber.id === barberId)) return null;
+      if (row.legacyBarber !== null && barbers.some(barber => barber.id === row.legacyBarber && barber.id !== barberId)) return null;
+      if (matches.length > 0 && !matches.some(barber => barber.id === barberId)) return null;
+    } else {
+      if (matches.length !== 1) return null;
+      barberId = matches[0].id;
+    }
+    resolved.push({ ...row, barberId });
+  }
+  return resolved;
+}
+
+function isLoadedSchedule(value: unknown): value is BarberAvailability[] {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  const seen = new Set<number>();
+  const minutes = (time: unknown) => {
+    if (typeof time !== "string") return NaN;
+    const match = /^(\d{1,2}):(\d{2})(?::00)?$/.exec(time);
+    if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) return NaN;
+    return Number(match[1]) * 60 + Number(match[2]);
+  };
+  return value.every(row => {
+    if (!row || !Number.isInteger(row.dayOfWeek) || row.dayOfWeek < 0 || row.dayOfWeek > 6 ||
+        seen.has(row.dayOfWeek) || typeof row.isAvailable !== "boolean") return false;
+    seen.add(row.dayOfWeek);
+    return !row.isAvailable || minutes(row.endTime) > minutes(row.startTime);
+  });
+}
+
 export function RealTimeSlotAvailability() {
   const appointmentClock = useManilaAppointmentClock();
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(() => manilaBookingDateBounds(new Date())?.today);
   const [selectedBarber, setSelectedBarber] = useState<string>("any");
-  const [barbers, setBarbers] = useState<BarberData[]>([]);
-  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [roster, setRoster] = useState<{
+    status: "loading" | "ready" | "error"; request: number; rows: BarberData[];
+  }>({ status: "loading", request: 0, rows: [] });
+  const [occupancy, setOccupancy] = useState<{
+    status: "idle" | "loading" | "ready" | "error"; dateKey: string | null; request: number; rows: PreviewOccupancy[];
+  }>({ status: "idle", dateKey: null, request: 0, rows: [] });
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isFetchingAppointments, setIsFetchingAppointments] = useState(false);
+  const mounted = useRef(false);
+  const mountGeneration = useRef(0);
+  const rosterRequest = useRef(0);
+  const occupancyRequest = useRef(0);
+  const refreshRequest = useRef(0);
+  const dateKey = bookingCivilDate(selectedDate);
+  const selectionKey = useRef(dateKey);
+  const selectionRevision = useRef(0);
+  const selectedRevision = selectionRevision.current;
+  const rosterStatus = roster.request === rosterRequest.current ? roster.status : "loading";
+  const barbers = rosterStatus === "ready" ? roster.rows : [];
+  const occupancyMatches = occupancy.dateKey === dateKey && occupancy.request === occupancyRequest.current;
+  const inputsReady = rosterStatus === "ready" && dateKey !== null && occupancyMatches && occupancy.status === "ready";
+  const resolvedOccupancy = inputsReady ? resolveOccupancy(occupancy.rows, barbers) : null;
+  const availabilityReady = inputsReady && resolvedOccupancy !== null;
+  const isFetchingAppointments = dateKey !== null && (!occupancyMatches || occupancy.status === "idle" || occupancy.status === "loading");
+  const readUnavailable = rosterStatus === "error" || (occupancyMatches && occupancy.status === "error") ||
+    (inputsReady && resolvedOccupancy === null);
+  const appointments = resolvedOccupancy ?? [];
+
   const [lastClickTime, setLastClickTime] = useState(0);
 
   // Parse time string (HH:MM) to minutes from midnight
   const parseTime = (time: string): number => {
     const [hours, minutes] = time.split(':').map(Number);
-    return hours * 60 + minutes;
-  };
-
-  // Parse time string in 12-hour format (e.g., "9:00 AM") to minutes from midnight
-  const parseTime12Hour = (time: string): number => {
-    const match = time.match(/(\d+):(\d+)\s*(AM|PM)/i);
-    if (!match) return 0;
-
-    let hours = parseInt(match[1]);
-    const minutes = parseInt(match[2]);
-    const period = match[3].toUpperCase();
-
-    if (period === 'PM' && hours !== 12) {
-      hours += 12;
-    } else if (period === 'AM' && hours === 12) {
-      hours = 0;
-    }
-
     return hours * 60 + minutes;
   };
 
@@ -104,15 +206,7 @@ export function RealTimeSlotAvailability() {
 
     // Collect all unique time slots from all barbers for this day
     barbers.forEach(barber => {
-      if (!barber.availability || barber.availability.length === 0) {
-        // If no availability data, use default 9-5
-        const defaultStart = 9 * 60; // 9 AM
-        const defaultEnd = 17 * 60; // 5 PM
-        for (let time = defaultStart; time < defaultEnd; time += 30) {
-          slots.add(time);
-        }
-        return;
-      }
+      if (!barber.availability?.length) return;
 
       const dayAvailability = barber.availability.find(a => a.dayOfWeek === dayOfWeek);
 
@@ -139,11 +233,7 @@ export function RealTimeSlotAvailability() {
 
   // Check if a specific barber is working at a given time slot
   const isBarberWorkingAtSlot = (barber: BarberData, slotMinutes: number, dayOfWeek: number): boolean => {
-    if (!barber.availability || barber.availability.length === 0) {
-      // Default working hours: 9 AM - 5 PM, Monday-Saturday
-      if (dayOfWeek === 0) return false; // Sunday off by default
-      return slotMinutes >= 9 * 60 && slotMinutes < 17 * 60;
-    }
+    if (!barber.availability?.length) return false;
 
     const dayAvailability = barber.availability.find(a => a.dayOfWeek === dayOfWeek);
 
@@ -157,84 +247,82 @@ export function RealTimeSlotAvailability() {
     return slotMinutes >= startMinutes && slotMinutes < endMinutes;
   };
 
-  // Fetch barbers with their availability schedules
+  // Fetch barbers with their availability schedules.
   const fetchBarbers = async () => {
+    if (!mounted.current) return null;
+    const request = ++rosterRequest.current;
+    const ownsRead = () => mounted.current && request === rosterRequest.current;
+    setRoster({ status: "loading", request, rows: [] });
     try {
-
       const fetchedBarbers = await API.barbers.getAll();
-
-
-      // Only include active barbers
+      if (!ownsRead()) return null;
+      if (!Array.isArray(fetchedBarbers) || !fetchedBarbers.every(row => row && typeof row === "object" && !Array.isArray(row))) {
+        throw new Error("Invalid roster");
+      }
+      // Keep the existing roster eligibility interpretation; authority is not established by this preview.
       const activeBarbers = fetchedBarbers.filter(b => b.status === 'active' || b.isActive !== false);
-
-
-      // Fetch availability for each barber
-      const barbersWithAvailability = await Promise.all(
-        activeBarbers.map(async (barber) => {
-          try {
-            // Fetch barber's availability schedule from backend
-            const availability = await API.barbers.getAvailability(barber.id || barber._id || '');
-
-            return {
-              ...barber,
-              availability: availability || [], // Use real availability or empty array
-            };
-          } catch (error) {
-            console.warn(`Failed to fetch availability for barber ${barber.name}:`, error);
-            // Return barber without availability (will use default hours)
-            return {
-              ...barber,
-              availability: [],
-            };
-          }
+      const seen = new Set<string>();
+      const identifiedBarbers = activeBarbers.map(barber => {
+        const id = rosterIdentity(barber);
+        if (id === null || seen.has(id) || typeof barber.name !== "string" || barber.name.trim() === "") {
+          throw new Error("Invalid or duplicate roster identity");
+        }
+        seen.add(id);
+        return { ...barber, id };
+      });
+      const barbersWithAvailability: BarberData[] = await Promise.all(
+        identifiedBarbers.map(async (barber) => {
+          const availability = await API.barbers.getAvailability(barber.id);
+          // The shared adapter may return explicit default rows. Keep those estimates,
+          // but never invent missing hours when no usable rows were returned.
+          if (!isLoadedSchedule(availability)) throw new Error("Schedule unavailable");
+          return { ...barber, availability };
         })
       );
-
-
-      setBarbers(barbersWithAvailability as BarberData[]);
-    } catch (error) {
-      console.error('Error fetching barbers:', error);
-      toast.error('Failed to load barbers');
-      setBarbers([]);
+      if (!ownsRead()) return null;
+      setRoster({ status: "ready", request, rows: barbersWithAvailability });
+      return barbersWithAvailability;
+    } catch {
+      if (ownsRead()) setRoster({ status: "error", request, rows: [] });
+      return null;
     }
   };
 
-  // Fetch appointments for selected date
+  // Use only the response for the currently selected calendar day/read.
   const fetchAppointments = async (date: Date) => {
+    const key = bookingCivilDate(date);
+    if (!mounted.current || key === null || selectionKey.current !== key ||
+        selectionRevision.current !== selectedRevision) return null;
+    const request = ++occupancyRequest.current;
+    setOccupancy({ status: "loading", dateKey: key, request, rows: [] });
+    const ownsRead = () => mounted.current && request === occupancyRequest.current &&
+      selectionKey.current === key && selectionRevision.current === selectedRevision;
     try {
-      // Format date in local timezone (YYYY-MM-DD) to avoid UTC conversion issues
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, '0');
-      const day = String(date.getDate()).padStart(2, '0');
-      const dateString = `${year}-${month}-${day}`;
-
-
-
-      const allAppointments = await API.appointments.getAll({
-        dateFrom: dateString,
-        dateTo: dateString,
-      });
-
-
-
-      // Every non-terminal appointment reserves time, including approvals and
-      // verified bookings. Keep this aligned with the server conflict rule.
-      const relevantAppointments = allAppointments.filter(
-        apt => isActiveAppointmentStatus(apt.status)
-      );
-
-
-
-      setAppointments(relevantAppointments);
-    } catch (error) {
-      console.error('Error fetching appointments:', error);
-      setAppointments([]);
+      const allAppointments = await API.appointments.getAll({ dateFrom: key, dateTo: key });
+      if (!ownsRead()) return null;
+      if (!Array.isArray(allAppointments) || !allAppointments.every(appointment => occupancyRowMatchesDate(appointment, key))) {
+        throw new Error("Invalid occupancy response");
+      }
+      // Every non-terminal appointment reserves time, as in the existing conflict interpretation.
+      const relevantAppointments: PreviewOccupancy[] = [];
+      for (const appointment of allAppointments) {
+        if (!isActiveAppointmentStatus(appointment.status)) continue;
+        const normalized = normalizeActiveOccupancy(appointment);
+        if (normalized === null) throw new Error("Unusable active occupancy");
+        relevantAppointments.push(normalized);
+      }
+      if (!ownsRead()) return null;
+      setOccupancy({ status: "ready", dateKey: key, request, rows: relevantAppointments });
+      return relevantAppointments;
+    } catch {
+      if (ownsRead()) setOccupancy({ status: "error", dateKey: key, request, rows: [] });
+      return null;
     }
   };
 
   // Calculate slot availability based on barbers' schedules and appointments
   const calculateSlotAvailability = () => {
-    if (!selectedDate) return [];
+    if (!selectedDate || !availabilityReady) return [];
 
     const baseSlots = generateDynamicTimeSlots(selectedDate);
     const dayOfWeek = selectedDate.getDay();
@@ -273,33 +361,18 @@ export function RealTimeSlotAvailability() {
         };
       }
 
-      // Count appointments that overlap with this time slot for working barbers
-      const overlappingAppointments = appointments.filter(apt => {
-        // Check if appointment is for one of the working barbers
-        const isRelevantBarber = availableAtSlot.some(b =>
-          apt.barber === b.name || apt.barber === (b.id || b._id) || apt.barberId === (b.id || b._id)
-        );
-
-        if (!isRelevantBarber) return false;
-
-        // Parse appointment time from the time string (e.g., "9:00 AM")
-        const aptStartMinutes = apt.time ? parseTime12Hour(apt.time) : 0;
-
-        // Get service duration (default 30 mins if not available)
-        const serviceDuration = apt.duration || 30;
-        const aptEndMinutes = aptStartMinutes + serviceDuration;
-
-        const slotStartMinutes = slot.hour * 60 + slot.minute;
-        const slotEndMinutes = slotStartMinutes + 30;
-
-        // Check if appointment overlaps with this slot
-        return (
-          aptStartMinutes < slotEndMinutes &&
-          aptEndMinutes > slotStartMinutes
-        );
-      }).length;
-
-      const barbersAvailable = Math.max(0, totalBarbers - overlappingAppointments);
+      // Count distinct occupied barbers, not appointment rows: two overlapping
+      // records for one barber never consume another barber's estimated opening.
+      const busyBarberIds = new Set<string>();
+      for (const appointment of appointments) {
+        if (!availableAtSlot.some(barber => barber.id === appointment.barberId)) continue;
+        const slotEndMinutes = slotMinutes + 30;
+        if (appointment.startMinutes < slotEndMinutes &&
+            appointment.startMinutes + appointment.duration > slotMinutes) {
+          busyBarberIds.add(appointment.barberId);
+        }
+      }
+      const barbersAvailable = Math.max(0, totalBarbers - busyBarberIds.size);
 
       let status: "available" | "limited" | "booked" | "closed" | "elapsed";
       if (barbersAvailable === 0) {
@@ -328,10 +401,7 @@ export function RealTimeSlotAvailability() {
 
     if (!barber) return false;
 
-    if (!barber.availability || barber.availability.length === 0) {
-      // Default: working Monday-Saturday
-      return dayOfWeek !== 0;
-    }
+    if (!barber.availability?.length) return false;
 
     const dayAvailability = barber.availability.find(a => a.dayOfWeek === dayOfWeek);
     return dayAvailability?.isAvailable || false;
@@ -343,59 +413,62 @@ export function RealTimeSlotAvailability() {
 
     const dayOfWeek = selectedDate.getDay();
     return barbers.filter(barber => {
-      if (!barber.availability || barber.availability.length === 0) {
-        // Default: working Monday-Saturday
-        return dayOfWeek !== 0;
-      }
+      if (!barber.availability?.length) return false;
 
       const dayAvailability = barber.availability.find(a => a.dayOfWeek === dayOfWeek);
       return dayAvailability?.isAvailable || false;
     }).length;
   };
 
-  // Initial load
+  // Load the roster once and retire all reads on unmount.
   useEffect(() => {
-    const loadData = async () => {
-      setIsLoading(true);
+    mounted.current = true;
+    const generation = ++mountGeneration.current;
+    const loadRoster = async () => {
       await fetchBarbers();
-      if (selectedDate) {
-        await fetchAppointments(selectedDate);
-      }
-      setIsLoading(false);
+      if (mounted.current && generation === mountGeneration.current) setIsLoading(false);
     };
-    loadData();
+    void loadRoster();
+    return () => {
+      mounted.current = false;
+      mountGeneration.current++;
+      rosterRequest.current++;
+      occupancyRequest.current++;
+      refreshRequest.current++;
+    };
   }, []);
 
-  // Update appointments when date changes
+  // The occupancy request follows the selected day independently of roster loading.
   useEffect(() => {
-    const loadAppointments = async () => {
-      if (selectedDate) {
-        setIsFetchingAppointments(true);
-        await fetchAppointments(selectedDate);
-        setIsFetchingAppointments(false);
-      }
-    };
-    loadAppointments();
+    if (selectedDate) void fetchAppointments(selectedDate);
   }, [selectedDate]);
 
-
-
-  // Derive on the same render as the clock; no stale enabled slot state.
+  // Derive on the same render as the clock and current read; no stale enabled slot state.
   const timeSlots = calculateSlotAvailability();
 
-  // Manual refresh function
   const handleRefresh = async () => {
+    if (!mounted.current || !dateKey || selectionKey.current !== dateKey || selectionRevision.current !== selectedRevision) return;
+    const request = ++refreshRequest.current;
+    const expectedKey = dateKey;
     setIsRefreshing(true);
-    await fetchBarbers();
-    if (selectedDate) {
-      await fetchAppointments(selectedDate);
-    }
+    const rosterRead = fetchBarbers();
+    const expectedRoster = rosterRequest.current;
+    const occupancyRead = selectedDate ? fetchAppointments(selectedDate) : Promise.resolve(null);
+    const expectedOccupancy = occupancyRequest.current;
+    const [loadedRoster, loadedOccupancy] = await Promise.all([rosterRead, occupancyRead]);
+    if (!mounted.current || request !== refreshRequest.current) return;
     setIsRefreshing(false);
-    toast.success('Availability updated');
+    if (selectionKey.current !== expectedKey || selectionRevision.current !== selectedRevision ||
+        rosterRequest.current !== expectedRoster || occupancyRequest.current !== expectedOccupancy) return;
+    if (loadedRoster !== null && loadedOccupancy !== null && resolveOccupancy(loadedOccupancy, loadedRoster) !== null) {
+      toast.success("Schedule preview updated");
+    }
+    else toast.error("Availability preview could not be updated. Please retry.");
   };
 
   // Handle date selection with double-click prevention
   const handleDateSelect = (date: Date | undefined) => {
+    if (!mounted.current || selectionKey.current !== dateKey || selectionRevision.current !== selectedRevision) return;
     const now = Date.now();
     if (date && !isWithinManilaBookingDateRange(date, new Date(now))) return;
 
@@ -414,6 +487,13 @@ export function RealTimeSlotAvailability() {
       return; // Don't change selection
     }
 
+    const key = bookingCivilDate(date);
+    selectionKey.current = key;
+    selectionRevision.current++;
+    refreshRequest.current++;
+    setIsRefreshing(false);
+    const request = ++occupancyRequest.current;
+    setOccupancy({ status: key === null ? "idle" : "loading", dateKey: key, request, rows: [] });
     setSelectedDate(date);
   };
 
@@ -481,17 +561,17 @@ export function RealTimeSlotAvailability() {
           <div className="flex items-center justify-between">
             <div>
               <CardTitle className="text-2xl text-[#5C4A3A]">
-                Real-Time Slot Availability
+                Schedule Availability Preview
               </CardTitle>
               <CardDescription className="text-[#87765E]">
-                Live availability based on {barbers.length} active barber{barbers.length !== 1 ? 's' : ''} schedules
+                Schedule estimates from loaded data, not confirmed availability. Confirm through Book.
               </CardDescription>
             </div>
             <Button
               variant="outline"
               size="sm"
               onClick={handleRefresh}
-              disabled={isRefreshing}
+              disabled={isRefreshing || !dateKey}
               className="border-[#E8DCC8] text-[#5C4A3A] hover:bg-[#FBF7EF]"
             >
               <RefreshCw className={`w-4 h-4 mr-2 ${isRefreshing ? 'animate-spin' : ''}`} />
@@ -540,7 +620,7 @@ export function RealTimeSlotAvailability() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="any">
-                      Any Available Barber ({barbers.length})
+                      Any listed barber ({rosterStatus === "ready" ? barbers.length : "—"})
                     </SelectItem>
                     {barbers.map(barber => {
                       const isWorking = selectedDate && isBarberWorkingAtSlot(
@@ -553,7 +633,7 @@ export function RealTimeSlotAvailability() {
                         <SelectItem key={barber.id || barber._id} value={barber.id || barber._id || ''}>
                           <div className="flex items-center justify-between w-full">
                             <span>{barber.name}</span>
-                            {selectedDate && (
+                            {selectedDate && availabilityReady && (
                               <Badge
                                 variant={isWorking ? "default" : "secondary"}
                                 className={`ml-2 text-xs ${isWorking
@@ -561,7 +641,7 @@ export function RealTimeSlotAvailability() {
                                   : 'bg-gray-100 text-gray-500'
                                   }`}
                               >
-                                {isWorking ? 'Available' : 'Off'}
+                                {isWorking ? '9 AM listed' : 'Not listed at 9 AM'}
                               </Badge>
                             )}
                           </div>
@@ -589,7 +669,7 @@ export function RealTimeSlotAvailability() {
                     Available
                   </p>
                   <p className="text-xs text-[#87765E]">
-                    2+ barbers free
+                    Estimated 2+ listed barbers open
                   </p>
                 </div>
               </div>
@@ -600,7 +680,7 @@ export function RealTimeSlotAvailability() {
                     Limited
                   </p>
                   <p className="text-xs text-[#87765E]">
-                    1 barber free
+                    Estimated 1 listed barber open
                   </p>
                 </div>
               </div>
@@ -608,10 +688,10 @@ export function RealTimeSlotAvailability() {
                 <div className="w-4 h-4 rounded-full bg-gray-400 flex-shrink-0"></div>
                 <div>
                   <p className="text-sm text-[#5C4A3A]">
-                    Fully Booked
+                    Estimated Busy
                   </p>
                   <p className="text-xs text-[#87765E]">
-                    All barbers busy
+                    Estimated no listed barber open
                   </p>
                 </div>
               </div>
@@ -622,7 +702,7 @@ export function RealTimeSlotAvailability() {
                     Closed
                   </p>
                   <p className="text-xs text-[#87765E]">
-                    No barbers working
+                    No listed working hours at this time
                   </p>
                 </div>
               </div>
@@ -635,19 +715,19 @@ export function RealTimeSlotAvailability() {
               <div className="text-center space-y-3">
                 <div>
                   <div className="text-3xl text-[#DB9D47] mb-1">
-                    {timeSlots.filter(s => s.status === "available").length}
+                    {availabilityReady ? timeSlots.filter(s => s.status === "available").length : "—"}
                   </div>
                   <p className="text-sm text-[#87765E]">
-                    Slots Available
+                    Estimated Open Slots
                   </p>
                 </div>
                 <div className="h-px bg-[#E8DCC8]" />
                 <div>
                   <div className="text-2xl text-orange-600 mb-1">
-                    {timeSlots.filter(s => s.status === "limited").length}
+                    {availabilityReady ? timeSlots.filter(s => s.status === "limited").length : "—"}
                   </div>
                   <p className="text-sm text-[#87765E]">
-                    Limited Slots
+                    Estimated Limited Slots
                   </p>
                 </div>
               </div>
@@ -670,15 +750,30 @@ export function RealTimeSlotAvailability() {
                     })}
                   </CardTitle>
                   <CardDescription className="text-[#87765E] mt-1">
-                    {timeSlots.length > 0
-                      ? 'Click on any available slot to proceed with booking'
-                      : 'No time slots available for this day'}
+                    {!dateKey
+                      ? "Select a date for the schedule preview"
+                      : readUnavailable
+                        ? "Availability preview is unavailable"
+                        : !availabilityReady
+                          ? "Loading schedule preview"
+                          : timeSlots.length > 0
+                            ? "Estimated time slots; confirm through Book"
+                            : "No estimated time slots in the loaded data"}
                   </CardDescription>
                 </div>
               </div>
             </CardHeader>
             <CardContent>
-              {isFetchingAppointments ? (
+              {!dateKey ? (
+                <p className="text-center py-12 text-[#87765E]">Select a date for the schedule preview.</p>
+              ) : readUnavailable ? (
+                <div className="text-center py-12" role="alert">
+                  <p className="text-[#5C4A3A] font-medium">Availability could not be loaded.</p>
+                  <p className="text-sm text-[#87765E]">No open or busy slots can be inferred from a failed read.</p>
+                  <p className="text-sm text-[#87765E]">Incomplete or contradictory schedule or booking details also make this preview unavailable.</p>
+                  <Button variant="outline" onClick={handleRefresh} disabled={isRefreshing} className="mt-3">Retry</Button>
+                </div>
+              ) : isFetchingAppointments || rosterStatus === "loading" ? (
                 <div className="flex items-center justify-center py-12">
                   <div className="text-center">
                     <Loader2 className="w-8 h-8 animate-spin text-[#DB9D47] mx-auto mb-3" />
@@ -689,7 +784,7 @@ export function RealTimeSlotAvailability() {
                 <div className="text-center py-12 bg-red-50 rounded-lg border-2 border-red-200">
                   <User className="w-12 h-12 mx-auto text-red-400 mb-3" />
                   <p className="text-red-900 font-medium mb-1">
-                    No barbers available
+                    No barbers in the loaded list
                   </p>
                   <p className="text-sm text-red-700">
                     Please contact the shop administrator
@@ -699,14 +794,14 @@ export function RealTimeSlotAvailability() {
                 <div className="text-center py-12 bg-orange-50 rounded-lg border-2 border-orange-200">
                   <Clock className="w-12 h-12 mx-auto text-orange-400 mb-3" />
                   <p className="text-orange-900 font-medium mb-1">
-                    No time slots available
+                    No estimated time slots
                   </p>
                   <p className="text-sm text-orange-700 mt-2">
                     {selectedBarber !== "any" && !selectedBarberWorkingToday
-                      ? 'The selected barber is not working on this day'
+                      ? 'No working hours listed for the selected barber on this day'
                       : workingBarbersCount === 0
-                        ? 'All barbers are off on this day'
-                        : 'No barbers have set their working hours for this day'}
+                        ? 'No working hours listed for this day'
+                        : 'No estimated slots from the loaded schedules'}
                   </p>
                   <Button
                     variant="outline"
