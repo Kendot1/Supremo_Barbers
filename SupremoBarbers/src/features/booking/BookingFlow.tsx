@@ -58,7 +58,7 @@ import { bookingCivilDate, bookingStartError, findNextManilaBookingSlot, isFutur
 interface BookingFlowProps {
   user: UserType;
   appointments: Appointment[];
-  onAddAppointment: (appointment: Appointment) => void;
+  onAddAppointment: (appointment: Appointment) => unknown;
   onBookingComplete: (bookedServiceIds?: string[]) => void;
   preSelectedServiceId?: string | null;
   onClearPreSelectedService?: () => void;
@@ -217,7 +217,10 @@ type MountedPaymentAttempt = {
   time: string;
   barberId: string;
   barberName: string;
-  services: ReadonlyArray<Readonly<{ id: string; name: string; price: number; duration: number }>>;
+  customerId: string;
+  customerName: string;
+  services: ReadonlyArray<Readonly<{ id: string; name: string; price: number; duration: number; priceCents: number; depositCents: number }>>;
+  pricingValid: boolean;
   total: number;
   downPayment: number;
   selectionKey: string;
@@ -226,6 +229,7 @@ type MountedPaymentAttempt = {
 type MountedPaymentRecovery = Readonly<{
   attempt: MountedPaymentAttempt;
   bookingWritesStarted: boolean;
+  recordUnconfirmed: boolean;
 }>;
 
 export function BookingFlow({
@@ -620,17 +624,56 @@ export function BookingFlow({
   }, [selectedDate]);
 
   // BEGIN MOUNTED PAYMENT RECOVERY HANDLERS
+  // Match the pinned server's per-service rounding formula, including JS
+  // floating-point rounding, then bind all monetary comparisons to cents.
+  const centsOf = (amount = Number.NaN) => {
+    if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) return -1;
+    const cents = Math.round(amount * 100);
+    return Number.isSafeInteger(cents) && amount === cents / 100 ? cents : -1;
+  };
+
+  // Hosted SQL time may include zero seconds; local replies may retain the
+  // submitted 12-hour form. Reject nonzero seconds and invalid times.
+  const canonicalSlot = (value = "") => {
+    if (typeof value !== "string") return null;
+    const twelve = /^(\d{1,2}):(\d{2}) (AM|PM)$/.exec(value);
+    if (twelve) {
+      const hours = Number(twelve[1]), minutes = Number(twelve[2]);
+      if (hours < 1 || hours > 12 || minutes > 59) return null;
+      return String((hours % 12) + (twelve[3] === "PM" ? 12 : 0)).padStart(2, "0") + ":" + twelve[2];
+    }
+    const twentyFour = /^(\d{2}):(\d{2})(?::00)?$/.exec(value);
+    if (!twentyFour || Number(twentyFour[1]) > 23 || Number(twentyFour[2]) > 59) return null;
+    return twentyFour[1] + ":" + twentyFour[2];
+  };
+
   const currentPaymentSelection = () => {
     const dateKey = bookingCivilDate(selectedDate);
-    const services = selectedServices.map(s => Object.freeze({
-      id: String(s.id), name: s.name, price: s.price, duration: s.duration,
-    }));
+    const services = selectedServices.map(s => {
+      const priceCents = centsOf(s.price);
+      // This is the server's exact rounding expression per service, not
+      // rounded once for the batch. Total and remainder use integer cents.
+      const depositCents = priceCents < 0 ? -1 : Math.round(s.price * 0.5 * 100);
+      return Object.freeze({
+        id: String(s.id), name: s.name, price: s.price, duration: s.duration,
+        priceCents, depositCents,
+      });
+    });
     const barberId = selectedBarber ? String(selectedBarber.id) : "";
     const barberName = selectedBarber?.name || "";
-    const total = services.reduce((sum, s) => sum + s.price, 0);
-    const selectionKey = JSON.stringify([dateKey, selectedTime, barberId, barberName, services]);
-    return { dateKey, time: selectedTime, barberId, barberName,
-      services: Object.freeze(services), total, downPayment: total * 0.5, selectionKey };
+    const customerId = String(user.id);
+    const customerName = user.name;
+    const totalCents = services.reduce((sum, s) => sum + s.priceCents, 0);
+    const totalDepositCents = services.reduce((sum, s) => sum + s.depositCents, 0);
+    // This paid workflow has no verified free-booking contract. Each
+    // downstream payment row requires a strictly positive deposit.
+    const pricingValid = services.every(s => s.priceCents > 0 &&
+      Number.isSafeInteger(s.depositCents) && s.depositCents > 0 && s.depositCents <= s.priceCents) &&
+      Number.isSafeInteger(totalCents) && Number.isSafeInteger(totalDepositCents);
+    const selectionKey = JSON.stringify([dateKey, selectedTime, barberId, barberName, customerId, customerName, services]);
+    return { dateKey, time: selectedTime, barberId, barberName, customerId, customerName, pricingValid,
+      services: Object.freeze(services), total: totalCents / 100, downPayment: totalDepositCents / 100,
+      remaining: (totalCents - totalDepositCents) / 100, selectionKey };
   };
 
   const rememberPaymentExposure = () => {
@@ -658,11 +701,12 @@ export function BookingFlow({
     setShowFinalConfirmation(false);
   };
 
-  const enterPaymentRecovery = () => {
+  const enterPaymentRecovery = (recordUnconfirmed = false) => {
     if (paymentRecoveryRef.current) return;
     const recovery = Object.freeze({
       attempt: rememberPaymentExposure(),
       bookingWritesStarted: bookingWritesStartedRef.current,
+      recordUnconfirmed,
     });
     // Latch before any asynchronous state update or later click.
     paymentRecoveryRef.current = recovery;
@@ -691,6 +735,11 @@ export function BookingFlow({
     const now = new Date();
     const error = paymentAttemptProblem(now) || bookingStartError(selectedDate, selectedTime, now);
     if (!error) return true;
+    if (bookingWritesStartedRef.current) {
+      enterPaymentRecovery(true);
+      toast.error("An appointment may already exist. Keep your proof and contact the shop.");
+      return false;
+    }
     toast.error(error);
     returnToAvailableTimes();
     return false;
@@ -699,6 +748,10 @@ export function BookingFlow({
   const handleContinueToPayment = () => {
     if (!ensureFreshBookingStart() || bookingSubmissionActiveRef.current) return;
     if (!selectedDate || !selectedTime || !selectedBarber || !selectedServices.length) return;
+    if (!currentPaymentSelection().pricingValid) {
+      toast.error("The selected service price cannot be confirmed. Contact the shop.");
+      return;
+    }
     // Step 4 itself shows the payment QR, not just the subsequent dialog.
     rememberPaymentExposure();
     setStep(4);
@@ -707,6 +760,10 @@ export function BookingFlow({
   const handleProceedToPayment = () => {
     if (!ensureFreshBookingStart() || bookingSubmissionActiveRef.current) return;
     if (!selectedDate || !selectedTime || !selectedBarber || !selectedServices.length) return;
+    if (!currentPaymentSelection().pricingValid) {
+      toast.error("The selected service price cannot be confirmed. Contact the shop.");
+      return;
+    }
     rememberPaymentExposure();
     setShowConfirmDialog(false);
     setShowQRPayment(true);
@@ -765,8 +822,20 @@ export function BookingFlow({
       return;
     }
 
+    const attempt = paymentAttemptRef.current;
+    if (!attempt.pricingValid) {
+      enterPaymentRecovery(true);
+      return;
+    }
+    const selectionStillBound = () => currentPaymentSelection().selectionKey === attempt.selectionKey;
     bookingSubmissionActiveRef.current = true;
     setIsSubmittingBooking(true);
+    // An uncertain acknowledgement is not a declined payment. Do not retry
+    // or discard the original proof; the shop must reconcile the attempt.
+    const holdForRecord = () => {
+      enterPaymentRecovery(true);
+      setIsSubmittingBooking(false);
+    };
 
     try {
       // Check for duplicate appointments (same customer + same service that is still active)
@@ -795,6 +864,10 @@ export function BookingFlow({
           formData.append("type", "payment-proof");
 
           const result = await API.uploadImage(formData);
+          if (!result || typeof result.url !== "string" || !result.url || result.url !== result.url.trim()) {
+            holdForRecord();
+            return;
+          }
           finalProofUrl = result.url;
           setUploadedProofUrl(finalProofUrl);
           toast.success("Payment proof uploaded successfully!");
@@ -815,82 +888,114 @@ export function BookingFlow({
         return;
       }
 
-      // Calculate total price for all services
-      const totalPrice = selectedServices.reduce((sum, service) => sum + service.price, 0);
-      const totalDownPayment = totalPrice * 0.5;
-      const totalRemaining = totalPrice * 0.5;
-
-      // Calculate staggered appointment times based on each service's actual duration
-      // Each subsequent service starts after the previous one finishes
-      const dateString = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, "0")}-${String(selectedDate.getDate()).padStart(2, "0")}`;
-      let currentStartMinutes = timeToMinutes(selectedTime);
-      const serviceTimeMappings = selectedServices.map((service) => {
+      if (typeof finalProofUrl !== "string" || !finalProofUrl || finalProofUrl !== finalProofUrl.trim()) {
+        holdForRecord();
+        return;
+      }
+      // All writes use the original frozen payment selection.
+      const dateString = attempt.dateKey;
+      if (!dateString || !selectionStillBound()) {
+        holdForRecord();
+        return;
+      }
+      let currentStartMinutes = timeToMinutes(attempt.time);
+      const serviceTimeMappings = attempt.services.map((service) => {
         const appointmentTime = minutesToTime(currentStartMinutes);
         currentStartMinutes += service.duration; // Next service starts after this one finishes
         return { service, appointmentTime };
       });
 
-      // Create appointments for all selected services with staggered times
-      // Do not tell the user no booking was created after writes have begun.
-      bookingWritesStartedRef.current = true;
-      const appointmentPromises = serviceTimeMappings.map(async ({ service, appointmentTime }) => {
+      // Process each service in order. Never start a later appointment if a
+      // previous appointment/payment pair is uncertain; there is no rollback.
+      const seenAppointments = new Set();
+      const seenPaymentRecords = new Set();
+      for (const { service, appointmentTime } of serviceTimeMappings) {
+        if (!ensureFreshBookingStart()) {
+          setIsSubmittingBooking(false);
+          return;
+        }
+        bookingWritesStartedRef.current = true;
         const newAppointment: any = {
           // Don't set ID - let database generate UUID
-          customer_id: user.id,
-          barber_id: selectedBarber.id,
+          customer_id: attempt.customerId,
+          barber_id: attempt.barberId,
           service_id: service.id,
           appointment_date: dateString,
           appointment_time: appointmentTime,
-          total_amount: service.price,
-          down_payment: service.price * 0.5,
-          remaining_amount: service.price * 0.5,
+          total_amount: service.priceCents / 100,
+          down_payment: service.depositCents / 100,
+          remaining_amount: (service.priceCents - service.depositCents) / 100,
           status: "pending",
           payment_status: "pending",
           notes: "",
           // Legacy fields for backward compatibility (frontend display)
-          userId: user.id,
+          userId: attempt.customerId,
           service: service.name,
-          barber: selectedBarber.name,
+          barber: attempt.barberName,
           date: dateString,
           time: appointmentTime,
           price: service.price,
           canCancel: true,
-          customerName: user.name,
-          paymentProof: finalProofUrl || uploadedProof || undefined,
+          customerName: attempt.customerName,
+          paymentProof: finalProofUrl,
           paymentStatus: "pending",
           downPaymentPaid: true,
-          remainingBalance: service.price * 0.5,
+          remainingBalance: (service.priceCents - service.depositCents) / 100,
           rescheduledCount: 0, // Initialize reschedule count
         };
 
         const createdAppointment = await onAddAppointment(newAppointment);
 
-        // Create payment record if proof exists
-        if (finalProofUrl && createdAppointment?.id) {
-          try {
-            const paymentData = {
-              appointment_id: createdAppointment.id,
-              amount: service.price * 0.5,
-              payment_type: "downpayment",
-              payment_method: "gcash",
-              proof_url: finalProofUrl,
-            };
-
-            await API.payments.create(paymentData);
-          } catch (paymentError) {
-            console.error("Error creating payment record:", paymentError);
-            // Don't fail the whole booking if payment record fails
-          }
+        if (!selectionStillBound() || !createdAppointment || typeof createdAppointment !== "object" ||
+            Array.isArray(createdAppointment) ||
+            !("id" in createdAppointment) || typeof createdAppointment.id !== "string" ||
+            !createdAppointment.id || createdAppointment.id !== createdAppointment.id.trim() ||
+            seenAppointments.has(createdAppointment.id) ||
+            Reflect.get(createdAppointment, "customer_id") !== attempt.customerId ||
+            Reflect.get(createdAppointment, "barber_id") !== attempt.barberId ||
+            Reflect.get(createdAppointment, "service_id") !== service.id ||
+            Reflect.get(createdAppointment, "appointment_date") !== dateString ||
+            canonicalSlot(appointmentTime) === null ||
+            canonicalSlot(Reflect.get(createdAppointment, "appointment_time")) !== canonicalSlot(appointmentTime) ||
+            centsOf(Reflect.get(createdAppointment, "total_amount")) !== service.priceCents ||
+            centsOf(Reflect.get(createdAppointment, "down_payment")) !== service.depositCents ||
+            ("remaining_amount" in createdAppointment &&
+              centsOf(Reflect.get(createdAppointment, "remaining_amount")) !== service.priceCents - service.depositCents) ||
+            ("service_duration" in createdAppointment && createdAppointment.service_duration !== service.duration) ||
+            Reflect.get(createdAppointment, "status") !== "pending" ||
+            Reflect.get(createdAppointment, "payment_status") !== "pending") {
+          holdForRecord();
+          return;
         }
-
-        return createdAppointment;
-      });
-
-      // Wait for all appointments to be created
-      await Promise.all(appointmentPromises);
+        const appointmentId = createdAppointment.id;
+        seenAppointments.add(appointmentId);
+        const paymentData = {
+          appointment_id: appointmentId, amount: service.depositCents / 100,
+          payment_type: "downpayment", payment_method: "gcash", proof_url: finalProofUrl,
+        };
+        try {
+          // Hosted API unwraps the created row; local mode returns that row
+          // directly. This acknowledges a record only, not paid/verified funds.
+          const row = await API.payments.create(paymentData);
+          if (!selectionStillBound() || !row || typeof row !== "object" || Array.isArray(row) ||
+              typeof row.id !== "string" || !row.id || row.id !== row.id.trim() ||
+              seenPaymentRecords.has(row.id) || row.appointment_id !== appointmentId ||
+              centsOf(row.amount) !== service.depositCents || row.payment_type !== paymentData.payment_type ||
+              row.payment_method !== paymentData.payment_method || row.proof_url !== finalProofUrl ||
+              ("appointment_date" in row && row.appointment_date !== dateString) ||
+              ("appointment_time" in row && canonicalSlot(row.appointment_time) !== canonicalSlot(appointmentTime))) {
+            holdForRecord();
+            return;
+          }
+          seenPaymentRecords.add(row.id);
+        } catch {
+          holdForRecord();
+          return;
+        }
+      }
 
       // Collect booked service IDs to remove from favorites
-      const bookedServiceIds = selectedServices.map(s => String(s.id));
+      const bookedServiceIds = attempt.services.map(s => s.id);
 
       // Immediately close dialogs and show success
       setShowConfirmDialog(false);
@@ -920,24 +1025,25 @@ export function BookingFlow({
       onBookingComplete(bookedServiceIds);
     } catch (error) {
       console.error("Error confirming booking:", error);
-      const message = error instanceof Error ? error.message : "Please try again.";
-      toast.error(
-        message.includes("overlaps")
-          ? "That slot was just taken. Please choose another time."
-          : `Failed to confirm booking. ${message}`,
-      );
-      setIsSubmittingBooking(false);
+      if (bookingWritesStartedRef.current) {
+        holdForRecord();
+        toast.error("An appointment may already exist. Keep your proof and contact the shop.");
+      } else {
+        toast.error("Could not confirm booking. Keep your proof and contact the shop.");
+        enterPaymentRecovery(true);
+        setIsSubmittingBooking(false);
+      }
       setShowFinalConfirmation(false);
-      if (bookingWritesStartedRef.current) enterPaymentRecovery();
     } finally {
       bookingSubmissionActiveRef.current = false;
     }
   };
   // END MOUNTED PAYMENT RECOVERY HANDLERS
 
-  const totalPrice = selectedServices.reduce((sum, s) => sum + s.price, 0);
-  const downPayment = (totalPrice * 0.5).toFixed(2);
-  const remainingPayment = (totalPrice * 0.5).toFixed(2);
+  const pricedSelection = currentPaymentSelection();
+  const totalPrice = pricedSelection.total;
+  const downPayment = pricedSelection.downPayment.toFixed(2);
+  const remainingPayment = pricedSelection.remaining.toFixed(2);
 
   // Generate dates for 1 month from today (30 days)
   const availableDates = Array.from({ length: 30 }, (_, i) => {
@@ -954,6 +1060,9 @@ export function BookingFlow({
         <p>{paymentRecovery.bookingWritesStarted
           ? "Booking creation status is not verified."
           : "Booking was not created for this attempt."}</p>
+        {paymentRecovery.recordUnconfirmed && <p>{paymentRecovery.bookingWritesStarted
+          ? "An appointment may already exist, but we could not confirm its payment record. Do not make another booking for this attempt."
+          : "We could not confirm the reference for your original payment proof."}</p>}
         <p>Do not pay or upload proof again. Keep your original payment proof and contact the shop to reconcile this attempt before booking again.</p>
         <dl className="space-y-1 text-sm">
           <div><dt className="inline font-medium">Local attempt: </dt><dd className="inline">{attempt.attemptId}</dd></div>

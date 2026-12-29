@@ -94,10 +94,10 @@ function fixture() {
     useEffect: callback => { ctx.effect = callback; },
     timeToMinutes: value => { const [h,m] = value.split(":").map(Number); return h * 60 + m; },
     minutesToTime: value => String(Math.floor(value / 60)).padStart(2,"0") + ":" + String(value % 60).padStart(2,"0"),
-    onAddAppointment: async () => { calls.appointment++; return { id: "fictional-appointment" }; },
+    onAddAppointment: async apt => { calls.appointment++; return { ...apt, id: "fictional-appointment" }; },
     onBookingComplete: () => { calls.complete++; },
     API: { uploadImage: async () => { calls.upload++; return { url: "fictional://proof" }; },
-      payments: { create: async () => { calls.payment++; } } },
+      payments: { create: async payload => { calls.payment++; return { ...payload, id: "fictional-payment-"+calls.payment }; } } },
   };
   const setters = ["SelectedDate","SelectedTime","SelectedBarber","SelectedServices","SelectedService",
     "UploadedProof","UploadedProofUrl","PendingProofFile","ShowConfirmDialog","ShowQRPayment","ShowFinalConfirmation",
@@ -181,4 +181,155 @@ test("exact write-started error recovery does not claim booking absent; hold UI 
   assert.match(ui,/Booking creation status is not verified/);assert.match(ui,/Booking was not created for this attempt/);
   assert.match(ui,/Do not pay or upload proof again/);assert.match(ui,/contact the shop/);
   assert.match(ui,/recovery across reloads is not guaranteed/);assert.doesNotMatch(ui,/<AlertDialog|<img|handleConfirmBooking|handleProceedToPayment/);
+});
+
+// The stored proof/attempt must survive uncertainty; a partial record is not a
+// completed booking. These use only fictional callbacks, no real payments.
+for (const [label,respond] of [
+  ["rejected", () => { throw Error("fictional rejected acknowledgement"); }],
+  ["missing", () => null], ["empty ID",v=>({...v,id:""})],
+  ["wrong appointment",v=>({...v,id:"fictional-payment",appointment_id:"fictional-other"})],
+  ["wrong amount",v=>({...v,id:"fictional-payment",amount:v.amount+1})],
+  ["wrong proof",v=>({...v,id:"fictional-payment",proof_url:"fictional-other-proof"})],
+  ["wrong method",v=>({...v,id:"fictional-payment",payment_method:"other"})]
+]) test("payment acknowledgement "+label+" retains proof and latches reconciliation",async()=>{
+  const f=fixture();f.h.handleContinueToPayment();f.h.handleProceedToPayment();selectedProof(f);
+  const proof=f.ctx.pendingProofFile,attempt=f.ctx.paymentAttemptRef.current;
+  f.ctx.API.payments.create=async v=>{f.calls.payment++;return respond(v);};
+  await f.h.handleConfirmBooking();const recover=f.ctx.paymentRecoveryRef.current;
+  assert.equal(recover?.recordUnconfirmed,true);assert.equal(recover.bookingWritesStarted,true);assert.equal(recover.attempt,attempt);
+  assert.equal(f.ctx.pendingProofFile,proof);await f.h.handleConfirmBooking();f.h.handleProceedToPayment();f.h.handleCancelPayment();f.h.handleRemoveProof();
+  assert.equal(f.ctx.pendingProofFile,proof);assert.equal(f.calls.upload,1);assert.equal(f.calls.appointment,1);assert.equal(f.calls.payment,1);assert.equal(f.calls.complete,0);assert.equal(f.calls.qrOpen,1);
+});
+test("unidentified appointment acknowledgement never submits a payment",async()=>{
+ const f=fixture();f.h.handleContinueToPayment();f.h.handleProceedToPayment();selectedProof(f);
+ f.ctx.onAddAppointment=async()=>{f.calls.appointment++;return {};};await f.h.handleConfirmBooking();
+ assert.equal(f.ctx.paymentRecoveryRef.current.recordUnconfirmed,true);assert.equal(f.calls.appointment,1);assert.equal(f.calls.payment,0);assert.equal(f.calls.complete,0);
+});
+test("unusable uploaded-proof reference stops before any appointment",async()=>{
+ const f=fixture();f.h.handleContinueToPayment();f.h.handleProceedToPayment();selectedProof(f);
+ f.ctx.API.uploadImage=async()=>{f.calls.upload++;return {url:" "};};await f.h.handleConfirmBooking();
+ assert.equal(f.ctx.paymentRecoveryRef.current.recordUnconfirmed,true);assert.equal(f.ctx.paymentRecoveryRef.current.bookingWritesStarted,false);noWrites(f);
+});
+
+const twoServices = f => {
+  f.ctx.selectedServices = [...f.ctx.selectedServices,
+    {id:"fictional-service-2",name:"Fictional trim",price:80,duration:30}];
+  f.h.handleContinueToPayment();f.h.handleProceedToPayment();selectedProof(f);
+  f.ctx.onAddAppointment=async apt => ({...apt,id:"fictional-ap-"+(++f.calls.appointment)});
+};
+const waitAt = async fn => { for(let i=0;i<20&&!fn();i++)await Promise.resolve(); assert.ok(fn()); };
+test("first pending record serializes multi-service writes and repeated clicks; rejection is a terminal held outcome",async()=>{
+ const f=fixture();twoServices(f);const proof=f.ctx.pendingProofFile;let reject;
+ f.ctx.API.payments.create=async()=>{f.calls.payment++;return new Promise((_,no)=>{reject=no;});};
+ const p=f.h.handleConfirmBooking();await waitAt(()=>Boolean(reject));await f.h.handleConfirmBooking();
+ f.h.handleProceedToPayment();assert.equal(f.calls.appointment,1);assert.equal(f.calls.payment,1);
+ reject(Error("fictional uncertain record"));await p;await f.h.handleConfirmBooking();f.h.handleRemoveProof();
+ assert.equal(f.ctx.paymentRecoveryRef.current.recordUnconfirmed,true);assert.equal(f.ctx.paymentRecoveryRef.current.attempt.total,280);
+ assert.equal(f.ctx.pendingProofFile,proof);assert.equal(f.calls.appointment,1);assert.equal(f.calls.payment,1);assert.equal(f.calls.upload,1);assert.equal(f.calls.complete,0);
+});
+test("second service record rejects after first success: preserve the whole attempt instead of claiming either settlement or total failure",async()=>{
+ const f=fixture();twoServices(f);const attempt=f.ctx.paymentAttemptRef.current,proof=f.ctx.pendingProofFile;const order=[];
+ f.ctx.onAddAppointment=async apt=>{order.push("appointment:"+apt.service_id);return {...apt,id:"fictional-ap-"+(++f.calls.appointment)};};
+ f.ctx.API.payments.create=async v=>{order.push("pay:"+v.appointment_id);if(++f.calls.payment===2)throw Error("fixture second reject");return {...v,id:"fictional-pay-1"};};
+ await f.h.handleConfirmBooking();assert.deepEqual(order,["appointment:fictional-service-1","pay:fictional-ap-1","appointment:fictional-service-2","pay:fictional-ap-2"]);
+ assert.equal(f.ctx.paymentRecoveryRef.current.attempt,attempt);assert.equal(attempt.downPayment,140);assert.equal(f.ctx.pendingProofFile,proof);assert.equal(f.calls.complete,0);
+ await f.h.handleConfirmBooking();assert.equal(order.length,4);assert.equal(f.calls.upload,1);
+});
+test("a later service never starts if the slot expires while the first payment record is being acknowledged",async()=>{
+ const f=fixture();twoServices(f);let finish,firstPayload;
+ f.ctx.API.payments.create=async v=>{f.calls.payment++;firstPayload=v;return new Promise(resolve=>{finish=resolve;});};
+ const p=f.h.handleConfirmBooking();await waitAt(()=>Boolean(finish));f.moveClock("2026-10-14T10:00:00Z");finish({...firstPayload,id:"fictional-pay-1"});await p;
+ assert.equal(f.ctx.paymentRecoveryRef.current.bookingWritesStarted,true);assert.equal(f.calls.payment,1);assert.equal(f.calls.appointment,1);assert.equal(f.calls.complete,0);
+});
+test("reused appointment or payment ID in a two-service flow cannot lead to blanket success",async()=>{
+ for(const reuse of ["appointment","payment"]){
+  const f=fixture();twoServices(f);f.ctx.onAddAppointment=async apt=>{f.calls.appointment++;return {...apt,id:"fictional-ap-"+(reuse==="appointment"?1:f.calls.appointment)};};
+  f.ctx.API.payments.create=async v=>{f.calls.payment++;return {...v,id:"fictional-pay-"+(reuse==="payment"?1:f.calls.payment)};};
+  await f.h.handleConfirmBooking();assert.equal(f.ctx.paymentRecoveryRef.current.recordUnconfirmed,true);assert.equal(f.calls.complete,0);assert.equal(f.calls.upload,1);
+  assert.equal(f.calls.payment,reuse==="appointment"?1:2);
+ }
+});
+
+test("receipt mismatch for customer, barber, civil date, total, sub-cent amount, or nonpending status holds before payment",async()=>{
+ for (const override of [
+  {customer_id:"FX-OTHER"},{barber_id:"FX-OTHER"},{appointment_date:"2026-10-15"},
+  {total_amount:200.01,down_payment:100},{down_payment:100.001},
+  {remaining_amount:100.01},{status:"confirmed"},{payment_status:"verified"},
+  {service_duration:31},{appointment_time:"18:00:01"}
+ ]) {
+  const f=fixture();f.h.handleContinueToPayment();f.h.handleProceedToPayment();selectedProof(f);
+  const proof=f.ctx.pendingProofFile,attempt=f.ctx.paymentAttemptRef.current;
+  f.ctx.onAddAppointment=async apt=>{f.calls.appointment++;return {...apt,id:"FX-AP",...override};};
+  await f.h.handleConfirmBooking();assert.equal(f.ctx.paymentRecoveryRef.current?.attempt,attempt);
+  assert.equal(f.ctx.pendingProofFile,proof);assert.equal(f.calls.payment,0);assert.equal(f.calls.complete,0);
+ }
+});
+test("equivalent SQL zero-second time and local 12-hour form accept the selected minute",async()=>{
+ for (const appointment_time of ["18:00:00","06:00 PM","6:00 PM"]) {
+  const f=fixture();f.h.handleContinueToPayment();f.h.handleProceedToPayment();selectedProof(f);
+  f.ctx.onAddAppointment=async apt=>{f.calls.appointment++;return {...apt,id:"FX-AP",appointment_time};};
+  await f.h.handleConfirmBooking();assert.equal(f.calls.payment,1);assert.equal(f.calls.complete,1);
+ }
+});
+test("frozen multi-service cents agree with server per-row rounding, not rounded batch",async()=>{
+ const f=fixture();f.ctx.selectedServices=[{...f.ctx.selectedServices[0],price:120.01},{id:"FX-B",name:"Fictional B",price:20.01,duration:30}];
+ f.h.handleContinueToPayment();f.h.handleProceedToPayment();selectedProof(f);
+ const attempt=f.ctx.paymentAttemptRef.current;assert.equal(attempt.total,140.02);assert.equal(attempt.downPayment,70.02);
+ const amounts=[],remainders=[];f.ctx.onAddAppointment=async apt=>{remainders.push(apt.remaining_amount);return {...apt,id:"FX-AP-"+(++f.calls.appointment)};};
+ f.ctx.API.payments.create=async v=>{amounts.push(v.amount);return {...v,id:"FX-P-"+(++f.calls.payment)};};
+ await f.h.handleConfirmBooking();assert.deepEqual(amounts,[60.01,10.01]);assert.deepEqual(remainders,[60,10]);assert.equal(f.calls.complete,1);
+});
+test("server binary-rounding edge is mirrored exactly; malformed or subcent catalog prices cannot expose QR",async()=>{
+ const happy=fixture();happy.ctx.selectedServices[0].price=1.13;
+ happy.h.handleContinueToPayment();happy.h.handleProceedToPayment();selectedProof(happy);
+ assert.equal(happy.ctx.paymentAttemptRef.current.downPayment,0.56);
+ await happy.h.handleConfirmBooking();assert.equal(happy.calls.complete,1);
+ for(const price of [20.001,NaN,Infinity,-1,Number.MAX_SAFE_INTEGER]) {
+  const f=fixture();f.ctx.selectedServices[0].price=price;f.h.handleContinueToPayment();f.h.handleProceedToPayment();
+  assert.equal(f.calls.qrOpen,0);assert.equal(f.ctx.paymentAttemptRef.current,null);noWrites(f);
+ }
+});
+test("identity or price change during an accepted appointment response cannot submit attached proof",async()=>{
+ for (const change of [ctx=>{ctx.user={id:"FX-OTHER",name:"Other"};},ctx=>{ctx.selectedServices[0].price+=.01;}]) {
+  const f=fixture();f.h.handleContinueToPayment();f.h.handleProceedToPayment();selectedProof(f);let resolve;
+  const proof=f.ctx.pendingProofFile,attempt=f.ctx.paymentAttemptRef.current;
+  f.ctx.onAddAppointment=apt=>{f.calls.appointment++;return new Promise(r=>resolve=()=>r({...apt,id:"FX-AP"}));};
+  const job=f.h.handleConfirmBooking();await waitAt(()=>Boolean(resolve));change(f.ctx);resolve();await job;
+  assert.equal(f.ctx.paymentRecoveryRef.current?.attempt,attempt);assert.equal(f.ctx.pendingProofFile,proof);
+  assert.equal(f.calls.payment,0);assert.equal(f.calls.complete,0);
+ }
+});
+
+test("hosted payment receipt date/time, when present, must bind to the submitted pair; malformed values hold the full attempt",async()=>{
+ for(const changed of [
+  {appointment_date:"2026-10-15"},{appointment_date:null},{appointment_date:undefined},
+  {appointment_time:"18:30:00"},{appointment_time:"18:00:01"},{appointment_time:null},{appointment_time:undefined}
+ ]) {
+  const f=fixture();twoServices(f);const attempt=f.ctx.paymentAttemptRef.current,proof=f.ctx.pendingProofFile;
+  f.ctx.API.payments.create=async payload=>{f.calls.payment++;return {...payload,id:"FX-P",...changed};};
+  await f.h.handleConfirmBooking();assert.equal(f.ctx.paymentRecoveryRef.current?.attempt,attempt);
+  assert.equal(f.ctx.pendingProofFile,proof);assert.equal(f.calls.appointment,1);assert.equal(f.calls.payment,1);
+  assert.equal(f.calls.complete,0);await f.h.handleConfirmBooking();assert.equal(f.calls.appointment,1);
+ }
+});
+test("local payment ack absent related date/time and equivalent explicit hosted minute each preserve a valid booking",async()=>{
+ for(const extra of [{},{appointment_date:"2026-10-14"},{appointment_time:"18:00:00"},{appointment_date:"2026-10-14",appointment_time:"6:00 PM"}]){
+  const f=fixture();f.h.handleContinueToPayment();f.h.handleProceedToPayment();selectedProof(f);
+  f.ctx.API.payments.create=async payload=>({...payload,id:"FX-P-"+(++f.calls.payment),...extra});
+  await f.h.handleConfirmBooking();assert.deepEqual([f.calls.appointment,f.calls.payment,f.calls.complete],[1,1,1]);
+ }
+});
+test("zero price or a zero-priced service mixed into paid selections cannot reveal payment QR, write appointment or upload proof",async()=>{
+ for(const prices of [[0],[0,200],[200,0]]){
+  const f=fixture();f.ctx.selectedServices=prices.map((price,i)=>({id:"FX-S-"+i,name:"Fictional service "+i,price,duration:30}));
+  f.h.handleContinueToPayment();f.h.handleProceedToPayment();assert.equal(f.ctx.paymentAttemptRef.current,null);
+  assert.equal(f.ctx.step,3);assert.equal(f.ctx.showQRPayment,false);assert.equal(f.calls.qrOpen,0);
+  await f.h.handleConfirmBooking();noWrites(f);assert.equal(f.calls.upload,0);
+ }
+});
+test("small strictly positive paid amount remains valid according to current pinned deposit rounding",async()=>{
+ const f=fixture();f.ctx.selectedServices[0].price=0.01;f.h.handleContinueToPayment();f.h.handleProceedToPayment();selectedProof(f);
+ assert.equal(f.ctx.paymentAttemptRef.current.downPayment,0.01);
+ await f.h.handleConfirmBooking();assert.deepEqual([f.calls.appointment,f.calls.payment,f.calls.complete],[1,1,1]);
 });
