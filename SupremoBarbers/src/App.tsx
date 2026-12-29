@@ -243,6 +243,10 @@ function App() {
     clearOwnedAppStorage(ownsCancelledStorage);
     setGuestRevision(revision);
     setCurrentView(view);
+    // A new guest navigation retires any abandoned booking choice. Only the
+    // successful service-card action below sets a fresh selection afterward.
+    setPreSelectedServiceId(null);
+    setPreSelectedServiceIds([]);
     setIsLoading(false);
     return true;
   }, [authority]);

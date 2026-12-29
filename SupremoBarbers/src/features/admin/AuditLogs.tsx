@@ -16,6 +16,7 @@ import {
 import { Search, Activity, Download, FileText, FileSpreadsheet, TrendingUp, AlertTriangle, CheckCircle, XCircle } from 'lucide-react';
 import { toast } from 'sonner@2.0.3';
 import { exportToCSV } from '../../utils/exportUtils';
+import { captureStoredAuthRequestFence, getStoredAuthToken } from '../../utils/authStorage';
 import { sortAuditLogs } from '../../utils/auditLogSorting';
 import { matchesAuditStatus } from '../../utils/auditLogStatus';
 import { Pagination } from '../../components/ui/pagination';
@@ -43,46 +44,71 @@ interface AuditLog {
   createdAt: string;
 }
 
+type AuditLogLoad =
+  | { status: 'loading' | 'error' }
+  | { status: 'ready'; logs: AuditLog[]; isCurrent: () => boolean };
+
 interface AuditLogsProps {
   isActive?: boolean;
 }
 
 export function AuditLogs({ isActive = true }: AuditLogsProps) {
-  const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [load, setLoad] = useState<AuditLogLoad>({ status: 'loading' });
   const [searchTerm, setSearchTerm] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
-  const [isLoading, setIsLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [logsPerPage, setLogsPerPage] = useState(10);
 
-  // Fetch audit logs from database
-  const fetchLogs = async () => {
-    try {
-      setIsLoading(true);
-      const data = await API.auditLogs.getAll();
-      setLogs(data);
-      setLoadError(false);
-    } catch (error) {
-      console.error('❌ Error fetching audit logs:', error);
-      setLogs([]);
-      setLoadError(true);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
+  // One active request owns each loaded snapshot. Retire it on cleanup
+  // and whenever the existing local auth generation no longer matches.
   useEffect(() => {
-    fetchLogs();
-  }, []);
+    let mounted = true;
+    const token = getStoredAuthToken();
+    const sessionCurrent = token ? captureStoredAuthRequestFence(token) : () => false;
+    const isCurrent = () => mounted && isActive && sessionCurrent();
 
-  // Refetch data when component becomes active (tab is switched)
-  useEffect(() => {
-    if (isActive) {
-      fetchLogs();
-    }
+    const fetchLogs = async () => {
+      if (!isCurrent()) {
+        if (mounted) setLoad({ status: 'error' });
+        return;
+      }
+      setLoad({ status: 'loading' });
+      try {
+        const data = await API.auditLogs.getAll();
+        if (!mounted) return;
+        if (!isCurrent() || !Array.isArray(data)) {
+          setLoad({ status: 'error' });
+          return;
+        }
+        const rows: AuditLog[] = [];
+        for (const log of data) {
+          if (log === null || typeof log !== 'object' || Array.isArray(log)) {
+            setLoad({ status: 'error' });
+            return;
+          }
+          rows.push(log);
+        }
+        if (!isCurrent()) {
+          setLoad({ status: 'error' });
+          return;
+        }
+        setCurrentPage(1);
+        setLoad({ status: 'ready', logs: rows, isCurrent });
+      } catch {
+        if (mounted) setLoad({ status: 'error' });
+      }
+    };
+
+    if (isActive) void fetchLogs();
+    else setLoad({ status: 'error' });
+    return () => { mounted = false; };
   }, [isActive]);
+
+  const activeLoad = isActive && load.status === 'ready' && load.isCurrent() ? load : null;
+  const logs = activeLoad?.logs ?? [];
+  const isLoading = isActive && load.status === 'loading';
+  const loadError = isActive && !isLoading && !activeLoad;
 
   // Extract description from either legacy field or new details JSONB field
   const getDescription = (log: AuditLog): string => {
@@ -138,19 +164,36 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
 
 
   const handleExportCSV = () => {
-    const headers = ['Timestamp', 'User', 'Role', 'Action', 'Entity Type', 'Description', 'Status'];
-    const exportData = sortedLogs.map(log => ({
-      'Timestamp': new Date(log.createdAt).toLocaleString(),
-      'User': log.userName || 'Unavailable actor',
-      'Role': log.userRole || 'Unknown',
-      'Action': log.action,
-      'Entity Type': log.entityType || '',
-      'Description': getDescription(log),
-      'Status': log.status.charAt(0).toUpperCase() + log.status.slice(1),
-    }));
+    if (!activeLoad?.isCurrent()) {
+      toast.error('Audit logs unavailable. Reopen Audit Logs to try again.');
+      return;
+    }
+    if (sortedLogs.length === 0) {
+      toast.error('No loaded audit logs match the current filters.');
+      return;
+    }
 
-    exportToCSV(exportData, headers, 'supremo-barber-audit-logs');
-    toast.success(`Exported ${filteredLogs.length} audit logs successfully!`);
+    const headers = ['Timestamp', 'User', 'Role', 'Action', 'Entity Type', 'Description', 'Status', 'Scope'];
+    const scope = `Loaded matching audit rows only (${sortedLogs.length} of ${activeLoad.logs.length} rows loaded). Full history and branch coverage are unverified. Recorded labels are not proof of committed actions.`;
+    try {
+      const exportData = sortedLogs.map(log => ({
+        'Timestamp': new Date(log.createdAt).toLocaleString(),
+        'User': log.userName || 'Unavailable actor',
+        'Role': log.userRole || 'Unknown',
+        'Action': log.action,
+        'Entity Type': log.entityType || '',
+        'Description': getDescription(log),
+        'Status': log.status.charAt(0).toUpperCase() + log.status.slice(1),
+        'Scope': scope,
+      }));
+      if (!activeLoad.isCurrent()) return;
+      exportToCSV(exportData, headers, 'supremo-barber-audit-logs-loaded');
+      if (activeLoad.isCurrent()) {
+        toast.info(`CSV export requested for ${exportData.length} loaded matching audit logs. Check your browser downloads.`);
+      }
+    } catch {
+      if (activeLoad.isCurrent()) toast.error('Could not request the loaded audit CSV.');
+    }
   };
 
   // Calculate stats
@@ -175,8 +218,8 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
             </div>
             <TrendingUp className="w-3 h-3 sm:w-4 sm:h-4 text-[#94A670]" />
           </div>
-          <p className="text-xl sm:text-2xl text-[#5C4A3A] mb-1 truncate">{totalLogs}</p>
-          <p className="text-xs sm:text-sm text-[#87765E] truncate">Total Logs</p>
+          <p className="text-xl sm:text-2xl text-[#5C4A3A] mb-1 truncate">{activeLoad ? totalLogs : '—'}</p>
+          <p className="text-xs sm:text-sm text-[#87765E] truncate">Loaded Logs</p>
         </div>
 
         <div className="flex flex-col p-3 sm:p-4 bg-white rounded-lg border border-[#E8DCC8] hover:shadow-md transition-shadow">
@@ -186,7 +229,7 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
             </div>
             <TrendingUp className="w-3 h-3 sm:w-4 sm:h-4 text-[#94A670]" />
           </div>
-          <p className="text-xl sm:text-2xl text-[#5C4A3A] mb-1 truncate">{successLogs}</p>
+          <p className="text-xl sm:text-2xl text-[#5C4A3A] mb-1 truncate">{activeLoad ? successLogs : '—'}</p>
           <p className="text-xs sm:text-sm text-[#87765E] truncate">Success</p>
         </div>
 
@@ -197,7 +240,7 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
             </div>
             <TrendingUp className="w-3 h-3 sm:w-4 sm:h-4 text-[#94A670]" />
           </div>
-          <p className="text-xl sm:text-2xl text-[#5C4A3A] mb-1 truncate">{pendingLogs}</p>
+          <p className="text-xl sm:text-2xl text-[#5C4A3A] mb-1 truncate">{activeLoad ? pendingLogs : '—'}</p>
           <p className="text-xs sm:text-sm text-[#87765E] truncate">Pending</p>
         </div>
 
@@ -208,7 +251,7 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
             </div>
             <TrendingUp className="w-3 h-3 sm:w-4 sm:h-4 text-[#94A670]" />
           </div>
-          <p className="text-xl sm:text-2xl text-[#5C4A3A] mb-1 truncate">{failedLogs}</p>
+          <p className="text-xl sm:text-2xl text-[#5C4A3A] mb-1 truncate">{activeLoad ? failedLogs : '—'}</p>
           <p className="text-xs sm:text-sm text-[#87765E] truncate">Failed</p>
         </div>
       </div>
@@ -221,14 +264,14 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
               <Activity className="w-5 h-5 text-[#DB9D47]" />
               <div>
                 <CardTitle className="text-[#5C4A3A]">Audit Logs</CardTitle>
-                <CardDescription className="text-[#87765E]">Recorded activity. Client reports and legacy entries are not evidence of committed actions; statistics reflect recorded labels.</CardDescription>
+                <CardDescription className="text-[#87765E]">Recorded activity. Statistics and CSV reflect loaded rows only; full history and branch coverage are unverified. Client reports and legacy entries are not evidence of committed actions; statistics reflect recorded labels.</CardDescription>
               </div>
             </div>
             <DropdownMenu>
 
-              <Button onClick={handleExportCSV} className="bg-[#DB9D47] hover:bg-[#C88A35] text-white">
+              <Button type="button" onClick={handleExportCSV} disabled={!activeLoad || sortedLogs.length === 0} aria-label="Export loaded matching audit logs as CSV" className="bg-[#DB9D47] hover:bg-[#C88A35] text-white">
                 <Download className="w-4 h-4 mr-2" />
-                Export
+                Export loaded CSV
               </Button>
 
             </DropdownMenu>
@@ -261,7 +304,7 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
 
           {/* Results Count */}
           <div className="text-sm text-[#87765E]">
-            Showing {filteredLogs.length} of {logs.length} logs
+            {activeLoad ? `Showing ${filteredLogs.length} of ${logs.length} loaded logs` : isLoading ? 'Loading audit logs…' : 'Loaded audit logs unavailable.'}
           </div>
 
           {/* Logs Table */}
@@ -286,10 +329,10 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {currentLogs.length === 0 ? (
+                {activeLoad && currentLogs.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={5} className="text-center py-8 text-[#87765E]">
-                      No audit logs found matching your criteria
+                      No loaded audit logs found matching your criteria
                     </TableCell>
                   </TableRow>
                 ) : (
@@ -317,6 +360,7 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
           </div>
 
           {/* Pagination */}
+          {activeLoad && (
           <Pagination
             totalItems={sortedLogs.length}
             itemsPerPage={logsPerPage}
@@ -328,6 +372,7 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
               setCurrentPage(1); // Reset to first page when changing page size
             }}
           />
+          )}
 
           {/* Loading State */}
           {isLoading && (
@@ -342,11 +387,11 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
               Could not load audit logs. Try refreshing this section.
             </div>
           )}
-          {!isLoading && !loadError && logs.length === 0 && (
+          {activeLoad && logs.length === 0 && (
             <div className="text-center py-8 text-[#87765E]">
               <Activity className="w-12 h-12 mx-auto mb-4 text-[#E8DCC8]" />
-              <p>No audit logs available.</p>
-              <p className="text-sm mt-2">Backend server must be running to display audit logs.</p>
+              <p>No audit logs were returned in this load.</p>
+              <p className="text-sm mt-2">This does not establish that the complete audit history is empty.</p>
             </div>
           )}
         </CardContent>
