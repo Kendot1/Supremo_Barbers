@@ -483,7 +483,7 @@ function App() {
     } catch (error) {
       if (!handleScopeError(scope, error)) throw sessionChanged();
       console.error("Error creating appointment");
-      toast.error("Failed to create appointment. Please try again.");
+      toast.error("We could not confirm whether an appointment was created. Check your appointment history or contact the shop.");
       throw error;
     }
   }, [activeScope, appointments, currentUser, checkScope, commitScope, handleScopeError, transformAppointment]);

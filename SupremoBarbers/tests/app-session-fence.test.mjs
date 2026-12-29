@@ -369,3 +369,33 @@ for (const token of [null, ""]) {
     assert.equal(e.read().user.id,A.id);assert.deepEqual(e.calls,[]);assert.deepEqual(e.toasts,[]);
   });
 }
+
+test("appointment ambiguous transport failure preserves original error and tells customer to check history/contact shop without a retry",async()=>{
+ const {e,scope,h}=withActive();const unknown=new Error("fictional transport result missing");
+ e.API.appointments.create=e.invoke("create",()=>Promise.reject(unknown));
+ await assert.rejects(h.handleAddAppointment(APT),err=>err===unknown);
+ assert.deepEqual(e.calls,["create"]);assert.equal(e.state().appointments.length,0);assert.equal(e.authority.owns(scope),true);
+ assert.deepEqual(e.toasts,["We could not confirm whether an appointment was created. Check your appointment history or contact the shop."]);
+ assert.doesNotMatch(e.toasts.join(" "),/try again|choose another time|book again|was not created/i);
+});
+test("appointment malformed response after dispatch does not invite retransmission or assume no appointment",async()=>{
+ const {e,scope,h}=withActive();e.API.appointments.create=e.invoke("create",null);
+ await assert.rejects(h.handleAddAppointment(APT),err=>err?.name==="TypeError");
+ assert.deepEqual(e.calls,["create"]);assert.equal(e.state().appointments.length,0);assert.equal(e.authority.owns(scope),true);
+ assert.deepEqual(e.toasts,["We could not confirm whether an appointment was created. Check your appointment history or contact the shop."]);
+});
+test("appointment rejection after session replacement never displays uncertainty about old account in the new account",async()=>{
+ const {e,scope,h}=withActive(),d=deferred();e.API.appointments.create=e.invoke("create",()=>d.promise);
+ const p=h.handleAddAppointment(APT);const b=e.replace(scope,B);d.reject(Error("fictional lost response"));
+ await assert.rejects(p,/Session changed/);assertB(e);assert.equal(e.authority.owns(b),true);assert.deepEqual(e.calls,["create"]);assert.deepEqual(e.toasts,[]);
+});
+test("appointment explicit 401 still retires only the same scoped session rather than changing auth wording",async()=>{
+ const {e,scope,h}=withActive();e.API.appointments.create=e.invoke("create",()=>Promise.reject(denied));
+ await assert.rejects(h.handleAddAppointment(APT),/Session changed/);assert.equal(e.authority.owns(scope),false);assert.equal(e.state(),null);
+ assert.deepEqual(e.toasts,["Session Expired"]);assert.deepEqual(e.calls,["create","clear"]);
+});
+test("appointment unrelated 403 remains scoped and the original error is returned without exposing provider message or suggesting repeat",async()=>{
+ const {e,scope,h}=withActive();e.API.appointments.create=e.invoke("create",()=>Promise.reject(forbidden));
+ await assert.rejects(h.handleAddAppointment(APT),err=>err===forbidden);assert.equal(e.authority.owns(scope),true);
+ assert.deepEqual(e.calls,["create"]);assert.deepEqual(e.toasts,["We could not confirm whether an appointment was created. Check your appointment history or contact the shop."]);
+});
