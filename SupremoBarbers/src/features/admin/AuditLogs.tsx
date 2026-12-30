@@ -241,7 +241,7 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
             <TrendingUp className="w-3 h-3 sm:w-4 sm:h-4 text-[#94A670]" />
           </div>
           <p className="text-xl sm:text-2xl text-[#5C4A3A] mb-1 truncate">{activeLoad ? pendingLogs : '—'}</p>
-          <p className="text-xs sm:text-sm text-[#87765E] truncate">Pending</p>
+          <p className="text-xs sm:text-sm text-[#87765E] truncate">Warning</p>
         </div>
 
         <div className="flex flex-col p-3 sm:p-4 bg-white rounded-lg border border-[#E8DCC8] hover:shadow-md transition-shadow">
