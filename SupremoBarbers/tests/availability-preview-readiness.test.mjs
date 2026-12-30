@@ -128,7 +128,7 @@ test("actual JSX gates grid and counts, labels estimates and removes misleading 
  assert.match(source,/No open or busy slots can be inferred from a failed read/);
  assert.match(source,/Schedule estimates from loaded data, not confirmed availability\. Confirm through Book\./);
  assert.doesNotMatch(source,/Click on any available slot to proceed with booking|Live availability based on/);
- assert.equal((source.match(/disabled=\{slot\.status === "booked" \|\| slot\.status === "closed" \|\| slot\.status === "elapsed"\}/g)||[]).length,3);
+ assert.equal((source.match(/role="listitem"/g)||[]).length,3);
 });
 
 // Independent adjacency: actual supported API clock/identity contract, unknown active rows,
@@ -211,4 +211,31 @@ test("R1.1 refresh cannot announce success on unresolvable active occupancy afte
 test("R1.1 terminal noncontrolling malformed fields ignored; legitimate positive finite fractional duration preserves overlap",async()=>{
  const x=f();await x.boot([{...booked(A,"barber-a","completed"),time:900,duration:-30,barberId:undefined,barber:undefined}]);assert.deepEqual(x.statuses(),["available","available"]);
  const y=f();await y.boot([{...booked(),duration:30.5}]);assert.deepEqual(y.statuses(),["limited","limited"]);
+});
+
+test("read-only estimates have list semantics, no fake enabled buttons, preserve time/count/status",()=>{
+ for(const period of ["morning","afternoon","evening"]){
+  const a=source.indexOf("{"+period+".map((slot, index) => (");
+  const b=source.indexOf("))}",a);const group=source.slice(a,b);
+  assert.ok(a>=0&&b>a);assert.match(group,/role="listitem"/);
+  assert.doesNotMatch(group,/<Button|<button|onClick=|tabIndex=|role="button"|disabled=|hover:bg|cursor-not-allowed/);
+  assert.match(group,/slot.time/);assert.match(group,/slot.barbersAvailable/);assert.match(group,/slot.totalBarbers/);
+  assert.match(group,/Open estimate/);assert.match(group,/Limited estimate/);assert.match(group,/Full/);assert.match(group,/Elapsed/);assert.match(group,/Closed/);
+  assert.match(source,new RegExp('role="list" aria-label="'+period[0].toUpperCase()+period.slice(1)+' schedule estimates"'));
+ }
+});
+test("any-barber empty state is an instruction; only real view-all action is interactive",()=>{
+ const start=source.indexOf("timeSlots.length === 0 ? (");const end=source.indexOf("Morning Slots",start);
+ const section=source.slice(start,end);assert.ok(start>=0&&end>start);
+ assert.match(section,/selectedBarber !== "any" \? \(\s*<Button/);
+ assert.match(section,/onClick=\{\(\) => setSelectedBarber\("any"\)\}/);
+ assert.match(section,/View All Barbers/);assert.match(section,/Choose another date using the calendar/);
+ assert.doesNotMatch(section,/Select Another Date/);assert.match(section,/role="status"/);
+});
+test("mounted customer preview and filter control retain actual accessible route",()=>{
+ const mounted=readFileSync(new URL("../src/features/customer/CustomerWorkspace.tsx",import.meta.url),"utf8");
+ const select=readFileSync(new URL("../src/components/ui/select.tsx",import.meta.url),"utf8");
+ assert.match(mounted,/activeSection === "slots"[^\n]+<RealTimeSlotAvailability/);
+ assert.match(source,/<SelectTrigger aria-label="Filter by barber"/);
+ assert.match(select,/SelectPrimitive.Trigger/);assert.match(select,/\.\.\.props/);
 });

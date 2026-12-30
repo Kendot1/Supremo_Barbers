@@ -500,14 +500,14 @@ export function RealTimeSlotAvailability() {
   const getSlotColor = (status: string) => {
     switch (status) {
       case "available":
-        return "bg-green-50 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-400";
+        return "bg-green-50 text-green-700 border-green-300";
       case "limited":
-        return "bg-orange-50 text-orange-700 border-orange-300 hover:bg-orange-100 hover:border-orange-400";
+        return "bg-orange-50 text-orange-700 border-orange-300";
       case "booked":
-        return "bg-gray-50 text-gray-400 border-gray-200 cursor-not-allowed opacity-60";
+        return "bg-gray-50 text-gray-400 border-gray-200 opacity-60";
       case "closed":
       case "elapsed":
-        return "bg-red-50 text-red-400 border-red-200 cursor-not-allowed opacity-50";
+        return "bg-red-50 text-red-400 border-red-200 opacity-50";
       default:
         return "bg-gray-100 text-gray-500 border-gray-300";
     }
@@ -615,7 +615,7 @@ export function RealTimeSlotAvailability() {
                   value={selectedBarber}
                   onValueChange={setSelectedBarber}
                 >
-                  <SelectTrigger className="border-[#E8DCC8]">
+                  <SelectTrigger aria-label="Filter by barber" className="border-[#E8DCC8]">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -793,7 +793,7 @@ export function RealTimeSlotAvailability() {
               ) : timeSlots.length === 0 ? (
                 <div className="text-center py-12 bg-orange-50 rounded-lg border-2 border-orange-200">
                   <Clock className="w-12 h-12 mx-auto text-orange-400 mb-3" />
-                  <p className="text-orange-900 font-medium mb-1">
+                  <p role="status" className="text-orange-900 font-medium mb-1">
                     No estimated time slots
                   </p>
                   <p className="text-sm text-orange-700 mt-2">
@@ -803,18 +803,21 @@ export function RealTimeSlotAvailability() {
                         ? 'No working hours listed for this day'
                         : 'No estimated slots from the loaded schedules'}
                   </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      if (selectedBarber !== "any") {
-                        setSelectedBarber("any");
-                      }
-                    }}
-                    className="mt-4 border-orange-300 text-orange-700 hover:bg-orange-100"
-                  >
-                    {selectedBarber !== "any" ? 'View All Barbers' : 'Select Another Date'}
-                  </Button>
+                  {selectedBarber !== "any" ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSelectedBarber("any")}
+                      className="mt-4 border-orange-300 text-orange-700 hover:bg-orange-100"
+                    >
+                      View All Barbers
+                    </Button>
+                  ) : (
+                    <p className="mt-4 text-sm text-orange-700">
+                      Choose another date using the calendar.
+                    </p>
+                  )}
                 </div>
               ) : (
                 <>
@@ -828,20 +831,19 @@ export function RealTimeSlotAvailability() {
                         </span>
                         <div className="h-px flex-1 bg-[#E8DCC8]"></div>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                      <div role="list" aria-label="Morning schedule estimates" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                         {morning.map((slot, index) => (
-                          <Button
+                          <div
                             key={index}
-                            variant="outline"
-                            disabled={slot.status === "booked" || slot.status === "closed" || slot.status === "elapsed"}
-                            className={`h-auto py-4 px-3 flex flex-col items-center gap-2 border-2 transition-all ${selectedBarber !== "any" && (slot.status === "available" || slot.status === "limited")
-                              ? "bg-green-50 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-400"
+                            role="listitem"
+                            className={`h-auto py-4 px-3 flex flex-col items-center gap-2 border-2 rounded-lg text-sm font-semibold ${selectedBarber !== "any" && (slot.status === "available" || slot.status === "limited")
+                              ? "bg-green-50 text-green-700 border-green-300"
                               : getSlotColor(slot.status)
                               }`}
                           >
                             <div className="flex items-center gap-1.5">
-                              <Clock className="w-4 h-4" />
-                              <span className="text-xs opacity-70">
+                              <Clock aria-hidden="true" className="w-4 h-4" />
+                              <span aria-hidden="true" className="text-xs opacity-70">
                                 {getSlotIcon(slot.status)}
                               </span>
                             </div>
@@ -850,8 +852,10 @@ export function RealTimeSlotAvailability() {
                             </span>
                             {slot.status === "available" || slot.status === "limited" ? (
                               <div className="flex items-center gap-1 text-xs opacity-80">
-                                <User className="w-3 h-3" />
+                                <User aria-hidden="true" className="w-3 h-3" />
+                                <span className="sr-only">{slot.status === "limited" ? "Limited estimate: " : "Open estimate: "}</span>
                                 <span>{slot.barbersAvailable}/{slot.totalBarbers}</span>
+                                <span className="sr-only"> estimated barbers available</span>
                               </div>
                             ) : slot.status === "booked" ? (
                               <span className="text-xs opacity-60">
@@ -862,7 +866,7 @@ export function RealTimeSlotAvailability() {
                                 {slot.status === "elapsed" ? "Elapsed" : "Closed"}
                               </span>
                             )}
-                          </Button>
+                          </div>
                         ))}
                       </div>
                     </div>
@@ -878,20 +882,19 @@ export function RealTimeSlotAvailability() {
                         </span>
                         <div className="h-px flex-1 bg-[#E8DCC8]"></div>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                      <div role="list" aria-label="Afternoon schedule estimates" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                         {afternoon.map((slot, index) => (
-                          <Button
+                          <div
                             key={index}
-                            variant="outline"
-                            disabled={slot.status === "booked" || slot.status === "closed" || slot.status === "elapsed"}
-                            className={`h-auto py-4 px-3 flex flex-col items-center gap-2 border-2 transition-all ${selectedBarber !== "any" && (slot.status === "available" || slot.status === "limited")
-                              ? "bg-green-50 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-400"
+                            role="listitem"
+                            className={`h-auto py-4 px-3 flex flex-col items-center gap-2 border-2 rounded-lg text-sm font-semibold ${selectedBarber !== "any" && (slot.status === "available" || slot.status === "limited")
+                              ? "bg-green-50 text-green-700 border-green-300"
                               : getSlotColor(slot.status)
                               }`}
                           >
                             <div className="flex items-center gap-1.5">
-                              <Clock className="w-4 h-4" />
-                              <span className="text-xs opacity-70">
+                              <Clock aria-hidden="true" className="w-4 h-4" />
+                              <span aria-hidden="true" className="text-xs opacity-70">
                                 {getSlotIcon(slot.status)}
                               </span>
                             </div>
@@ -900,8 +903,10 @@ export function RealTimeSlotAvailability() {
                             </span>
                             {slot.status === "available" || slot.status === "limited" ? (
                               <div className="flex items-center gap-1 text-xs opacity-80">
-                                <User className="w-3 h-3" />
+                                <User aria-hidden="true" className="w-3 h-3" />
+                                <span className="sr-only">{slot.status === "limited" ? "Limited estimate: " : "Open estimate: "}</span>
                                 <span>{slot.barbersAvailable}/{slot.totalBarbers}</span>
+                                <span className="sr-only"> estimated barbers available</span>
                               </div>
                             ) : slot.status === "booked" ? (
                               <span className="text-xs opacity-60">
@@ -912,7 +917,7 @@ export function RealTimeSlotAvailability() {
                                 {slot.status === "elapsed" ? "Elapsed" : "Closed"}
                               </span>
                             )}
-                          </Button>
+                          </div>
                         ))}
                       </div>
                     </div>
@@ -928,20 +933,19 @@ export function RealTimeSlotAvailability() {
                         </span>
                         <div className="h-px flex-1 bg-[#E8DCC8]"></div>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                      <div role="list" aria-label="Evening schedule estimates" className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
                         {evening.map((slot, index) => (
-                          <Button
+                          <div
                             key={index}
-                            variant="outline"
-                            disabled={slot.status === "booked" || slot.status === "closed" || slot.status === "elapsed"}
-                            className={`h-auto py-4 px-3 flex flex-col items-center gap-2 border-2 transition-all ${selectedBarber !== "any" && (slot.status === "available" || slot.status === "limited")
-                              ? "bg-green-50 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-400"
+                            role="listitem"
+                            className={`h-auto py-4 px-3 flex flex-col items-center gap-2 border-2 rounded-lg text-sm font-semibold ${selectedBarber !== "any" && (slot.status === "available" || slot.status === "limited")
+                              ? "bg-green-50 text-green-700 border-green-300"
                               : getSlotColor(slot.status)
                               }`}
                           >
                             <div className="flex items-center gap-1.5">
-                              <Clock className="w-4 h-4" />
-                              <span className="text-xs opacity-70">
+                              <Clock aria-hidden="true" className="w-4 h-4" />
+                              <span aria-hidden="true" className="text-xs opacity-70">
                                 {getSlotIcon(slot.status)}
                               </span>
                             </div>
@@ -950,8 +954,10 @@ export function RealTimeSlotAvailability() {
                             </span>
                             {slot.status === "available" || slot.status === "limited" ? (
                               <div className="flex items-center gap-1 text-xs opacity-80">
-                                <User className="w-3 h-3" />
+                                <User aria-hidden="true" className="w-3 h-3" />
+                                <span className="sr-only">{slot.status === "limited" ? "Limited estimate: " : "Open estimate: "}</span>
                                 <span>{slot.barbersAvailable}/{slot.totalBarbers}</span>
+                                <span className="sr-only"> estimated barbers available</span>
                               </div>
                             ) : slot.status === "booked" ? (
                               <span className="text-xs opacity-60">
@@ -962,7 +968,7 @@ export function RealTimeSlotAvailability() {
                                 {slot.status === "elapsed" ? "Elapsed" : "Closed"}
                               </span>
                             )}
-                          </Button>
+                          </div>
                         ))}
                       </div>
                     </div>

@@ -300,20 +300,20 @@ export function UserManagement() {
           <div className="flex items-center justify-between">
             <div className="min-w-0">
               <CardTitle className="text-sm md:text-base">Customer Management</CardTitle>
-              <CardDescription className="text-xs md:text-sm hidden sm:block">View loaded customer accounts. Account status is read-only here.</CardDescription>
+              <CardDescription className="text-xs md:text-sm hidden sm:block">View loaded customer accounts. Account status is read-only here. Staff and admin role assignment is not available in this section.</CardDescription>
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
               <Dialog open={isAddDialogOpen} onOpenChange={setIsAddDialogOpen}>
                 <DialogTrigger asChild>
                   <Button className="bg-[#DB9D47] hover:bg-[#C88A35] text-white text-xs md:text-sm px-2 md:px-4">
                     <UserPlus className="w-4 h-4 mr-1.5" />
-                    <span>Add User</span>
+                    <span>Add Customer</span>
                   </Button>
                 </DialogTrigger>
                 <DialogContent>
                   <DialogHeader>
                     <DialogTitle>Add New Customer</DialogTitle>
-                    <DialogDescription>Create a new customer account</DialogDescription>
+                    <DialogDescription>Create a customer account only. This does not assign staff or admin permissions.</DialogDescription>
                   </DialogHeader>
                   <div className="space-y-4 py-4">
                     <div className="space-y-2">

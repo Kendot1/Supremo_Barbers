@@ -180,3 +180,15 @@ test("newest known date sorts same millisecond by exact residual before stable n
  const f=await ready([customer("FX-OLD","Ada",{createdAt:"2026-12-29T03:00:00.123456000Z"}),customer("FX-NEW","Zora",{createdAt:"2026-12-29T03:00:00.123456001Z"}),customer("FX-NONE","A",{createdAt:null})]);
  f.render().setUserSort("joined-desc");assert.deepEqual(copy(f.render().sortedUsers.map(u=>u.id)),["FX-NEW","FX-OLD","FX-NONE"]);
 });
+
+test("customer-only labels match the existing role-fixed create form and do not promise staff/admin assignment",()=>{
+ assert.match(source,/<span>Add Customer<\/span>/);
+ assert.doesNotMatch(source,/<span>Add User<\/span>/);
+ assert.match(source,/<DialogTitle>Add New Customer<\/DialogTitle>/);
+ assert.match(source,/Create a customer account only\. This does not assign staff or admin permissions\./);
+ assert.match(source,/Staff and admin role assignment is not available in this section\./);
+ assert.match(source,/role: 'customer'/);
+ assert.match(source,/role: userPayload\.role/);
+ assert.match(source,/onClick=\{handleAddUser\}/);
+ assert.match(workspace,/activeSection === "customers".*<UserManagement \/>/);
+});
