@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Sheet,
   SheetContent,
@@ -60,68 +60,163 @@ export function FavoritesCart({
   const [favoriteServices, setFavoriteServices] = useState<Service[]>([]);
   const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
   const favoriteCount = favoriteIds.length;
+  const [countKnown, setCountKnown] = useState(false);
+  const [detailsKnown, setDetailsKnown] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
 
-  // Fetch favorites count (lightweight - just for badge)
-  const fetchFavoritesCount = async () => {
-    if (!userId) return;
+  // The mounted owner and monotonically increasing read/event generations
+  // fence asynchronous results. App already keys CustomerWorkspace by owner
+  // scope; this also handles a defensive in-place owner prop change.
+  const readAuthority = useRef({
+    active: false, owner: userId, life: 0, read: 0, event: 0, detail: 0,
+  });
+  const isLive = (life: number) => {
+    const a = readAuthority.current;
+    return a.active && a.owner === userId && a.life === life;
+  };
+  const beginRead = () => {
+    const a = readAuthority.current;
+    if (!userId || !isLive(a.life)) return null;
+    return { life: a.life, read: ++a.read, event: a.event };
+  };
+  const isCurrentRead = (token: { life: number; read: number; event: number }) => {
+    const a = readAuthority.current;
+    return isLive(token.life) && a.read === token.read && a.event === token.event;
+  };
+  const eventInvalidatedLatest = (token: { life: number; read: number; event: number }) => {
+    const a = readAuthority.current;
+    return isLive(token.life) && a.read === token.read && a.event !== token.event;
+  };
 
+  useEffect(() => {
+    const a = readAuthority.current;
+    const ownerChanged = a.owner !== userId;
+    a.owner = userId;
+    a.active = true;
+    const life = ++a.life;
+    ++a.read;
+    ++a.detail;
+    if (ownerChanged) {
+      setFavoriteIds([]);
+      setCountKnown(false);
+      setDetailsKnown(false);
+      setFavoriteServices([]);
+      setSelectedServiceIds([]);
+      setRemovingId(null);
+      setIsLoading(false);
+      setIsOpen(false);
+    }
+    return () => {
+      // Strict-mode effect cleanup cannot invalidate a different setup.
+      if (a.life === life) {
+        a.active = false;
+        ++a.life;
+        ++a.read;
+        ++a.detail;
+      }
+    };
+  }, [userId]);
+
+  // One bounded fresh read after a same-owner event invalidates the latest
+  // snapshot. Do not retry I/O failures, superseded requests or old owners.
+  const fetchFavoritesCount = async (mayRevalidate = true): Promise<void> => {
+    const token = beginRead();
+    if (!token) return;
     try {
       const favorites = await API.favorites.getAll(userId);
-      setFavoriteIds(favoriteIdsFromRows(favorites));
+      if (isCurrentRead(token)) {
+        setFavoriteIds(favoriteIdsFromRows(favorites));
+        setCountKnown(Array.isArray(favorites) && favorites.every(row =>
+          typeof row?.serviceId === "string" && row.serviceId.length > 0));
+      } else if (mayRevalidate && eventInvalidatedLatest(token)) {
+        await fetchFavoritesCount(false);
+      }
     } catch (error) {
-      console.error("Error fetching favorites count:", error);
+      if (isCurrentRead(token)) {
+        console.error("Error fetching favorites count:", error);
+      }
     }
   };
 
-  // Fetch favorites and their service details (detailed - for sheet content)
-  const fetchFavorites = async () => {
-    if (!userId) return;
-
+  // Detail reads have two awaits. Fence both, and only let the newest
+  // detail request finish its own loading state, even if a count read or
+  // event has superseded its snapshot.
+  const fetchFavorites = async (mayRevalidate = true): Promise<void> => {
+    const token = beginRead();
+    if (!token) return;
+    const detail = ++readAuthority.current.detail;
     try {
       setIsLoading(true);
-
-      // Get favorite service IDs
+      setDetailsKnown(false);
       const favorites = await API.favorites.getAll(userId);
-
+      if (!isCurrentRead(token)) {
+        if (mayRevalidate && eventInvalidatedLatest(token)) await fetchFavorites(false);
+        return;
+      }
       const favoriteServiceIds = favoriteIdsFromRows(favorites);
       setFavoriteIds(favoriteServiceIds);
+      const validSnapshot = Array.isArray(favorites) && favorites.every(row =>
+        typeof row?.serviceId === "string" && row.serviceId.length > 0);
+      setCountKnown(validSnapshot);
+      if (!validSnapshot) return;
       if (favoriteServiceIds.length === 0) {
+        setFavoriteServices([]);
+        setSelectedServiceIds([]);
+        setDetailsKnown(true);
+        return;
+      }
+      const allServices = await API.services.getAll();
+      if (!isCurrentRead(token)) {
+        if (mayRevalidate && eventInvalidatedLatest(token)) await fetchFavorites(false);
+        return;
+      }
+      // The favorite ID snapshot is authoritative for count, not evidence
+      // that every corresponding service detail was returned. Hold the entire
+      // detail view when the join is incomplete or ambiguous, without losing
+      // admitted IDs or offering stale booking/removal actions.
+      const favoriteIdSet = new Set(favoriteServiceIds);
+      const favServices: Service[] = Array.isArray(allServices)
+        ? allServices.filter((s: Service) => s &&
+          (typeof s.id === "string" || (typeof s.id === "number" && Number.isFinite(s.id))) &&
+          favoriteIdSet.has(String(s.id)))
+        : [];
+      const joinedIds = new Set(favServices.map(s => String(s.id)));
+      if (favServices.length !== favoriteIdSet.size || joinedIds.size !== favoriteIdSet.size) {
         setFavoriteServices([]);
         setSelectedServiceIds([]);
         return;
       }
-
-      // Get all services
-      const allServices = await API.services.getAll();
-
-      // Filter services that are in favorites
-      const favServices = allServices.filter((s: Service) =>
-        favoriteServiceIds.includes(String(s.id))
-      );
-
       setFavoriteServices(favServices);
       setSelectedServiceIds(prev => prev.filter(id =>
         favServices.some(service => String(service.id) === id)
       ));
+      setDetailsKnown(true);
     } catch (error) {
-      console.error("Error fetching favorites:", error);
-      toast.error("Failed to load favorites");
+      if (isCurrentRead(token)) {
+        console.error("Error fetching favorites:", error);
+        toast.error("Failed to load favorites");
+      }
     } finally {
-      setIsLoading(false);
+      if (isLive(token.life) && readAuthority.current.detail === detail) {
+        setIsLoading(false);
+      }
     }
   };
 
   // Load favorites count on mount and when userId changes (for badge)
   useEffect(() => {
-    fetchFavoritesCount();
+    const life = readAuthority.current.life;
+    if (!isLive(life)) return;
+    void fetchFavoritesCount();
 
     // Listen to favorite events for real-time updates (like notifications)
     const unsubscribe = favoriteEvents.subscribe((event) => {
       // Only update if event is for current user
-      if (event.userId === userId && typeof event.serviceId === "string" && event.serviceId.length > 0) {
+      if (isLive(life) && event.userId === userId && typeof event.serviceId === "string" && event.serviceId.length > 0 &&
+        (event.type === 'added' || event.type === 'removed')) {
+        ++readAuthority.current.event;
         if (event.type === 'added') {
           setFavoriteIds(prev => prev.includes(event.serviceId) ? prev : [...prev, event.serviceId]);
         } else if (event.type === 'removed') {
@@ -149,6 +244,8 @@ export function FavoritesCart({
   }, [isOpen, userId]);
 
   const handleRemoveFavorite = async (serviceId: string) => {
+    const life = readAuthority.current.life;
+    if (!isLive(life)) return;
     try {
       setRemovingId(serviceId);
 
@@ -161,21 +258,25 @@ export function FavoritesCart({
       // Then update database
       await API.favorites.remove(userId, serviceId);
 
-      // Emit event for other components to update in real-time
+      // A confirmed mutation still belongs to the captured owner. Preserve
+      // its event for other same-owner subscribers even after this unmount.
       favoriteEvents.removeFavorite(userId, serviceId);
 
-      toast.success("Removed from favorites");
+      if (isLive(life)) toast.success("Removed from favorites");
     } catch (error) {
+      if (!isLive(life)) return;
       console.error("Error removing favorite:", error);
       toast.error("Failed to remove from favorites");
       // Revert optimistic update on error
       fetchFavorites();
     } finally {
-      setRemovingId(null);
+      if (isLive(life)) setRemovingId(null);
     }
   };
 
   const handleDeleteSelected = async () => {
+    const life = readAuthority.current.life;
+    if (!isLive(life)) return;
     try {
       setRemovingId("all");
 
@@ -188,18 +289,21 @@ export function FavoritesCart({
       // Then update database
       await API.favorites.removeMultiple(userId, selectedServiceIds);
 
-      // Emit event for other components to update in real-time
+      // Preserve confirmed mutation events for the captured owner.
       selectedServiceIds.forEach(serviceId => favoriteEvents.removeFavorite(userId, serviceId));
 
-      toast.success("Selected favorites removed");
+      if (isLive(life)) toast.success("Selected favorites removed");
     } catch (error) {
+      if (!isLive(life)) return;
       console.error("Error removing selected favorites:", error);
       toast.error("Failed to remove selected favorites");
       // Revert optimistic update on error
       fetchFavorites();
     } finally {
-      setRemovingId(null);
-      setSelectedServiceIds([]);
+      if (isLive(life)) {
+        setRemovingId(null);
+        setSelectedServiceIds([]);
+      }
     }
   };
 
@@ -248,13 +352,13 @@ export function FavoritesCart({
       <SheetTrigger asChild>
         {trigger || (
           <Button
-            aria-label={`Open favorites (${favoriteCount})`}
+            aria-label={countKnown ? `Open favorites (${favoriteCount})` : "Open favorites (count unavailable)"}
             variant="ghost"
             size="icon"
             className="relative text-[#5C4A3A] hover:bg-[#FBF7EF] cursor-pointer"
           >
             <Heart className="w-5 h-5" />
-            {favoriteCount > 0 && (
+            {countKnown && favoriteCount > 0 && (
               <Badge className="absolute -top-1 -right-1 h-5 w-5 flex items-center justify-center p-0 bg-[#DB9D47] text-white hover:bg-[#DB9D47] text-xs">
                 {favoriteCount}
               </Badge>
@@ -278,13 +382,13 @@ export function FavoritesCart({
             <div className="flex items-center justify-center py-12">
               <Loader2 className="w-8 h-8 animate-spin text-[#DB9D47]" />
             </div>
-          ) : favoriteServices.length === 0 ? (
+          ) : !detailsKnown || favoriteServices.length === 0 ? (
             <Card className="border-[#E8DCC8]">
               <CardContent className="py-12 text-center">
                 <ShoppingBag className="w-12 h-12 mx-auto text-[#E8DCC8] mb-4" />
-                <p className="text-[#87765E] mb-2">No favorites yet</p>
+                <p className="text-[#87765E] mb-2">{detailsKnown ? "No favorites yet" : "Favorites unavailable"}</p>
                 <p className="text-sm text-[#87765E]">
-                  Browse services and tap the heart icon to add favorites
+                  {detailsKnown ? "Browse services and tap the heart icon to add favorites" : "Close and reopen favorites to try again."}
                 </p>
               </CardContent>
             </Card>
