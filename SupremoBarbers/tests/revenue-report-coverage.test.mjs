@@ -182,8 +182,13 @@ function handlerFixture({report=readRevenueReportFirstPage(response(105)),curren
     activeReport:report?{page:report,isCurrent:current}:null,revenueReportScope,
     formatDateForExport,formatCurrencyForExport,
     parseLocalDate:value=>new Date(value+"T00:00:00"),
-    toast:{error:v=>error.push(v),success:v=>success.push(v)},
-    exportToCSV:(rows,headers,name)=>exports.push({rows:plain(rows),headers:plain(headers),name,csv:convertToCSV(rows,headers)}),
+    toast:{error:v=>error.push(v),info:v=>success.push(v)},
+    exportToCSV:(rows,headers,name,isCurrent)=>{
+      assert.strictEqual(typeof isCurrent,"function");
+      if(!isCurrent())return "retired";
+      exports.push({rows:plain(rows),headers:plain(headers),name,csv:convertToCSV(rows,headers)});
+      return "requested";
+    },
   },{codeGeneration:{strings:false,wasm:false}});
   vm.runInContext(strip(filterSource+exportSource+"\nglobalThis.run=handleExportRevenue;"),ctx,{timeout:1000});
   return {run:ctx.run,exports,error,success};
@@ -202,7 +207,7 @@ test("actual export handler keeps valid report loaded data and deterministic sor
   assert.match(ex.csv,/Additional pages reported but not loaded/);
   assert.match(ex.csv,/not verified settled payments/);
   assert.doesNotMatch(ex.csv,/FX-T[123]/);
-  assert.match(f.success[0],/Exported 2 loaded completed appointments/);
+  assert.match(f.success[0],/CSV export requested for 2 loaded completed appointments\. Check your browser downloads\./);
 });
 test("filtered count/subtotal never becomes unfiltered server total; no-match is not an export",()=>{
   let f=handlerFixture({filterPriceRange:"high"});f.run();assert.equal(f.exports[0].rows.length,2);assert.equal(f.exports[0].rows[1].Amount,"₱550.00");

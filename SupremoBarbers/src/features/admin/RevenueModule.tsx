@@ -272,31 +272,45 @@ export function RevenueModule({
       return;
     }
 
-    const headers = ["Service", "Barber", "Date", "Amount"];
-    const exportData = sortedTransactions.map((txn) => ({
-      Service: txn.serviceName,
-      Barber: txn.barber,
-      Date: formatDateForExport(txn.date),
-      Amount: formatCurrencyForExport(txn.price),
-    }));
+    try {
+      const headers = ["Service", "Barber", "Date", "Amount"];
+      const exportData = sortedTransactions.map((txn) => ({
+        Service: txn.serviceName,
+        Barber: txn.barber,
+        Date: formatDateForExport(txn.date),
+        Amount: formatCurrencyForExport(txn.price),
+      }));
 
-    const totalRevenue = filteredTransactions.reduce(
-      (sum, txn) => sum + txn.price,
-      0,
-    );
+      const totalRevenue = filteredTransactions.reduce(
+        (sum, txn) => sum + txn.price,
+        0,
+      );
 
-    // Add summary row
-    exportData.push({
-      Service: revenueReportScope(activeReport.page),
-      Barber: "TOTAL (loaded filtered records)",
-      Date: "",
-      Amount: formatCurrencyForExport(totalRevenue),
-    } as any);
-    if (!activeReport.isCurrent()) return;
-    exportToCSV(exportData, headers, "supremo-barber-revenue-loaded");
-    toast.success(
-      `Exported ${filteredTransactions.length} loaded completed appointments.`,
-    );
+      // Add summary row
+      exportData.push({
+        Service: revenueReportScope(activeReport.page),
+        Barber: "TOTAL (loaded filtered records)",
+        Date: "",
+        Amount: formatCurrencyForExport(totalRevenue),
+      } as any);
+      if (!activeReport.isCurrent()) return;
+      const result = exportToCSV(
+        exportData, headers, "supremo-barber-revenue-loaded",
+        () => activeReport.isCurrent(),
+      );
+      if (!activeReport.isCurrent() || result === "retired") return;
+      if (result === "requested") {
+        toast.info(
+          `CSV export requested for ${filteredTransactions.length} loaded completed appointments. Check your browser downloads.`,
+        );
+      } else {
+        toast.error("CSV download is unavailable in this browser.");
+      }
+    } catch {
+      if (activeReport.isCurrent()) {
+        toast.error("Could not request the loaded revenue CSV. Check your browser downloads.");
+      }
+    }
   };
 
   if (isLoadingData) {

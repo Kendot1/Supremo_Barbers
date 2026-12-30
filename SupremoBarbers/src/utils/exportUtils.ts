@@ -18,35 +18,79 @@ export function convertToCSV(data: any[], headers: string[]): string {
     .join("\n");
 }
 
+/** The browser only accepts a download request; it never proves a completed save. */
+export type CSVDownloadRequestResult = 'requested' | 'unsupported' | 'retired';
+
 /**
- * Download CSV file
+ * Request a CSV download; the optional fence is checked before exposing bytes
+ * and again immediately before clicking the owned temporary anchor.
  */
-export function downloadCSV(csvContent: string, filename: string): void {
-  // Add BOM for proper Excel UTF-8 support
+export function downloadCSV(
+  csvContent: string,
+  filename: string,
+  isCurrent: () => boolean = () => true,
+): CSVDownloadRequestResult {
+  if (!isCurrent()) return 'retired';
+  if (typeof document === 'undefined' || typeof Blob === 'undefined' ||
+      typeof URL === 'undefined' || typeof window === 'undefined' ||
+      typeof URL.createObjectURL !== 'function' ||
+      typeof URL.revokeObjectURL !== 'function' ||
+      typeof window.setTimeout !== 'function' ||
+      !document.body || typeof document.body.appendChild !== 'function' ||
+      typeof document.body.removeChild !== 'function') return 'unsupported';
+
+  const body = document.body;
+  const link = document.createElement('a');
+  if (typeof link.download !== 'string' || typeof link.click !== 'function') {
+    return 'unsupported';
+  }
+
+  // Keep the existing UTF-8 BOM, MIME type, content and proposed filename.
   const BOM = '\uFEFF';
   const blob = new Blob([BOM + csvContent], { type: 'text/csv;charset=utf-8;' });
-  const link = document.createElement('a');
-  
-  if (link.download !== undefined) {
-    const url = URL.createObjectURL(blob);
+  if (!isCurrent()) return 'retired';
+  const url = URL.createObjectURL(blob);
+  const revoke = () => {
+    try { URL.revokeObjectURL(url); } catch { /* best-effort browser cleanup */ }
+  };
+  let requested = false;
+  try {
     link.setAttribute('href', url);
     link.setAttribute('download', filename);
     link.style.visibility = 'hidden';
-    document.body.appendChild(link);
+    body.appendChild(link);
+    if (!isCurrent()) return 'retired';
     link.click();
-    document.body.removeChild(link);
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    requested = true;
+    return 'requested';
+  } finally {
+    // No unrelated element is removed. The anchor may already be detached.
+    try {
+      if (link.parentNode === body) body.removeChild(link);
+    } catch {
+      try { if (link.parentNode === body) link.remove(); } catch { /* best effort */ }
+    }
+    if (requested) {
+      // Preserve the delayed revocation for accepted browser requests.
+      try { window.setTimeout(revoke, 1000); } catch { revoke(); }
+    } else {
+      revoke();
+    }
   }
 }
 
-/**
- * Export data to CSV file
- */
-export function exportToCSV(data: any[], headers: string[], filename: string): void {
+/** Request a CSV export without changing the existing encoded data. */
+export function exportToCSV(
+  data: any[],
+  headers: string[],
+  filename: string,
+  isCurrent: () => boolean = () => true,
+): CSVDownloadRequestResult {
+  if (!isCurrent()) return 'retired';
   const csvContent = convertToCSV(data, headers);
   const timestamp = new Date().toISOString().split('T')[0];
   const fullFilename = `${filename}_${timestamp}.csv`;
-  downloadCSV(csvContent, fullFilename);
+  return downloadCSV(csvContent, fullFilename, isCurrent);
 }
 
 /**
