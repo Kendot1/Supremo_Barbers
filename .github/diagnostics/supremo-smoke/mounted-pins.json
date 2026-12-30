@@ -1,0 +1,1215 @@
+{
+  "schema": "supremo-mounted-barber-immutable-input-v1",
+  "head": "ab272693f97d7173df41163e17b9f8cc89078731",
+  "tree": "3af3d35aa595ae062f1f276149999a6fa7c8b68c",
+  "allContractPins": {
+    "src/App.tsx": "8b4be416d41fb44c8845f46abcbabd1328bb188f",
+    "src/features/barber/BarberWorkspace.tsx": "79680f72afd44624099191282dcc17d12d0e15c6",
+    "src/services/api.service.ts": "cda907ea8adf98835dbddad723e7987562289cfa",
+    "src/utils/appSessionFence.ts": "16de34d140058fc1c342820ec414ba4d79125f12",
+    "src/utils/adminIdle.ts": "0837170796881cf37665d92acfe02d99c793380d",
+    "src/utils/authStorage.ts": "43498441fa7adcc47cc46a4c1afae254976b6126",
+    "src/utils/apiCache.ts": "1446405d129d7b8bc9c13a9f6ae9aabeff1947c4",
+    "src/utils/avatarUrl.ts": "3920f9f0703f380ab353f10438bf0bf21cf1e6e7",
+    "src/utils/revenueReportCoverage.ts": "2c0e1b146a71fb3236f2ed9f4d4f2b8a49db65ae",
+    "src/utils/appointmentRules.ts": "5b27cf51f0a17f62752ce42ea5807eef9e3fb658",
+    "src/utils/appointmentSchedule.ts": "515adb798eff366c61b547480a9a774481c76dec",
+    "src/hooks/useManilaAppointmentClock.ts": "28ffb26c78e2155061f682e51fb5e645522563f3",
+    "src/types/domain.ts": "1e95ab4fff3be63699358e3355a480199cddd4db",
+    "src/components/layout/RoleShell.tsx": "3f3d9ff43c89caa865eec494313e5e1d02007fed",
+    "src/components/ui/dialog.tsx": "767b6d0c6754d2851ccd8c191a010888c98a0b75",
+    "src/components/ui/utils.ts": "a5ef193506d07d0459fec4f187af08283094d7c8",
+    "src/components/feedback/ErrorBoundary.tsx": "405a3a6224e9cd1aa72993fb23df26859e32b657",
+    "src/components/feedback/LoadingFallback.tsx": "2c29415b7bc5d4b998ece926a608c4ad9712c843",
+    "supabase/functions/server/index.tsx": "b6be770889489566dcc166d701d09bd13abcde8e",
+    "supabase/functions/server/appointmentRules.ts": "fd0a7b939aac6f370cbe4059c40173fc77248d8d",
+    "package-lock.json": "4336d78f321d5ffba3e9a11cfb0fed65ea3a5151",
+    "package.json": "d0ea81046d41b43bd955ecbe5ede4d56c74950e6"
+  },
+  "realSources": {
+    "src/App.tsx": "8b4be416d41fb44c8845f46abcbabd1328bb188f",
+    "src/features/barber/BarberWorkspace.tsx": "79680f72afd44624099191282dcc17d12d0e15c6",
+    "src/services/api.service.ts": "cda907ea8adf98835dbddad723e7987562289cfa",
+    "src/utils/appSessionFence.ts": "16de34d140058fc1c342820ec414ba4d79125f12",
+    "src/utils/adminIdle.ts": "0837170796881cf37665d92acfe02d99c793380d",
+    "src/utils/authStorage.ts": "43498441fa7adcc47cc46a4c1afae254976b6126",
+    "src/utils/apiCache.ts": "1446405d129d7b8bc9c13a9f6ae9aabeff1947c4",
+    "src/utils/avatarUrl.ts": "3920f9f0703f380ab353f10438bf0bf21cf1e6e7",
+    "src/utils/revenueReportCoverage.ts": "2c0e1b146a71fb3236f2ed9f4d4f2b8a49db65ae",
+    "src/utils/appointmentRules.ts": "5b27cf51f0a17f62752ce42ea5807eef9e3fb658",
+    "src/utils/appointmentSchedule.ts": "515adb798eff366c61b547480a9a774481c76dec",
+    "src/hooks/useManilaAppointmentClock.ts": "28ffb26c78e2155061f682e51fb5e645522563f3",
+    "src/types/domain.ts": "1e95ab4fff3be63699358e3355a480199cddd4db",
+    "src/components/layout/RoleShell.tsx": "3f3d9ff43c89caa865eec494313e5e1d02007fed",
+    "src/components/ui/dialog.tsx": "767b6d0c6754d2851ccd8c191a010888c98a0b75",
+    "src/components/ui/utils.ts": "a5ef193506d07d0459fec4f187af08283094d7c8",
+    "src/components/feedback/ErrorBoundary.tsx": "405a3a6224e9cd1aa72993fb23df26859e32b657",
+    "src/components/feedback/LoadingFallback.tsx": "2c29415b7bc5d4b998ece926a608c4ad9712c843",
+    "supabase/functions/server/appointmentRules.ts": "fd0a7b939aac6f370cbe4059c40173fc77248d8d"
+  },
+  "stubs": {
+    "src/utils/supabase/info.tsx": "export const projectId=\"fixture-supremo-invalid\"; export const publicAnonKey=\"fixture-public-anon-only\";\n",
+    "src/services/local-backend.service.ts": "export const LocalBackend=new Proxy({}, {get(){throw new Error(\"LOCAL_BACKEND_FORBIDDEN\")}});\n",
+    "src/services/audit-notification.service.ts": "export function logUserLogout(){} export function logAppointmentCreated(){throw new Error(\"CREATE_FORBIDDEN\")}\n",
+    "src/features/chat/AIChatbot.tsx": "export function AIChatbot(){return null}\n",
+    "src/features/notifications/NotificationCenter.tsx": "export function NotificationCenter(){return null}\n",
+    "src/features/barber/BarberEarningsOverview.tsx": "export function BarberEarningsOverview(){throw new Error(\"OUT_OF_SCOPE\")}\n",
+    "src/features/barber/BarberProfile.tsx": "export function BarberProfile(){throw new Error(\"OUT_OF_SCOPE\")}\n",
+    "src/features/barber/BarberScheduleCalendar.tsx": "export function BarberScheduleCalendar(){throw new Error(\"OUT_OF_SCOPE\")}\n",
+    "src/features/marketing/LandingPage.tsx": "export function LandingPage(){return \"Fixture signed out\"}\n",
+    "src/features/auth/LoginPage.tsx": "export default function LoginPage(){throw new Error(\"OUT_OF_SCOPE\")}\n",
+    "src/features/admin/AdminWorkspace.tsx": "export function AdminWorkspace(){throw new Error(\"OUT_OF_SCOPE\")}\n",
+    "src/features/customer/CustomerWorkspace.tsx": "export function CustomerWorkspace(){throw new Error(\"OUT_OF_SCOPE\")}\n",
+    "src/features/legal/TermsAndConditions.tsx": "export function TermsAndConditions(){throw new Error(\"OUT_OF_SCOPE\")}\n",
+    "src/features/legal/PrivacyPolicy.tsx": "export function PrivacyPolicy(){throw new Error(\"OUT_OF_SCOPE\")}\n"
+  },
+  "lockRows": [
+    {
+      "path": "node_modules/@esbuild/linux-x64",
+      "version": "0.25.12",
+      "resolved": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.25.12.tgz",
+      "integrity": "sha512-uqZMTLr/zR/ed4jIGnwSLkaHmPjOjJvnm6TVVitAa08SLS9Z0VM8wIRx7gWbJB5/J54YuIMInDquWyYvQLZkgw==",
+      "hasInstallScript": false,
+      "os": [
+        "linux"
+      ],
+      "cpu": [
+        "x64"
+      ]
+    },
+    {
+      "path": "node_modules/@radix-ui/primitive",
+      "version": "1.1.3",
+      "resolved": "https://registry.npmjs.org/@radix-ui/primitive/-/primitive-1.1.3.tgz",
+      "integrity": "sha512-JTF99U/6XIjCBo0wqkU5sK10glYe27MRRsfwoiq5zzOEZLHU3A3KCMa5X/azekYRCJ0HlwI0crAXS/5dEHTzDg==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-compose-refs",
+      "version": "1.1.2",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-compose-refs/-/react-compose-refs-1.1.2.tgz",
+      "integrity": "sha512-z4eqJvfiNnFMHIIvXP3CY57y2WJs5g2v3X0zm9mEJkrkNv4rDxu+sg9Jh8EkXyeqBkB7SOcboo9dMVqhyrACIg==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-context",
+      "version": "1.1.2",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-context/-/react-context-1.1.2.tgz",
+      "integrity": "sha512-jCi/QKUM2r1Ju5a3J64TH2A5SpKAgh0LpknyqdQ4m6DCV0xJ2HG1xARRwNGPQfi1SLdLWZ1OJz6F4OMBBNiGJA==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "version": "1.1.15",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-dialog/-/react-dialog-1.1.15.tgz",
+      "integrity": "sha512-TCglVRtzlffRNxRMEyR36DGBLJpeusFcgMVD9PZEzAKnUs1lKCgX5u9BmC2Yg+LL9MgZDugFFs1Vl+Jp4t/PGw==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog/node_modules/@radix-ui/react-slot",
+      "version": "1.2.3",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-slot/-/react-slot-1.2.3.tgz",
+      "integrity": "sha512-aeNmHnBxbi2St0au6VBVC7JXFlhLlOnvIIlePNniyUNAClzmtAUEY8/pBiK3iHjufOlwA+c20/8jngo7xcrg8A==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dismissable-layer",
+      "version": "1.1.11",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-dismissable-layer/-/react-dismissable-layer-1.1.11.tgz",
+      "integrity": "sha512-Nqcp+t5cTB8BinFkZgXiMJniQH0PsUt2k51FUhbdfeKvc4ACcG2uQniY/8+h1Yv6Kza4Q7lD7PQV0z0oicE0Mg==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-focus-guards",
+      "version": "1.1.3",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-focus-guards/-/react-focus-guards-1.1.3.tgz",
+      "integrity": "sha512-0rFg/Rj2Q62NCm62jZw0QX7a3sz6QCQU0LpZdNrJX8byRGaGVTqbrW9jAoIAHyMQqsNpeZ81YgSizOt5WXq0Pw==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-focus-scope",
+      "version": "1.1.7",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-focus-scope/-/react-focus-scope-1.1.7.tgz",
+      "integrity": "sha512-t2ODlkXBQyn7jkl6TNaw/MtVEVvIGelJDCG41Okq/KwUsJBwQ4XVZsHAVUkK4mBv3ewiAS3PGuUWuY2BoK4ZUw==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-id",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-id/-/react-id-1.1.1.tgz",
+      "integrity": "sha512-kGkGegYIdQsOb4XjsfM97rXsiHaBwco+hFI66oO4s9LU+PLAC5oJ7khdOVFxkhsmlbpUqDAvXw11CluXP+jkHg==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-portal",
+      "version": "1.1.9",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-portal/-/react-portal-1.1.9.tgz",
+      "integrity": "sha512-bpIxvq03if6UNwXZ+HTK71JLh4APvnXntDc6XOX8UVq4XQOVl7lwok0AvIl+b8zgCw3fSaVTZMpAPPagXbKmHQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-presence",
+      "version": "1.1.5",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-presence/-/react-presence-1.1.5.tgz",
+      "integrity": "sha512-/jfEwNDdQVBCNvjkGit4h6pMOzq8bHkopq458dPt2lMjx+eBQUohZNG9A7DtO/O5ukSbxuaNGXMjHicgwy6rQQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-primitive",
+      "version": "2.1.3",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-primitive/-/react-primitive-2.1.3.tgz",
+      "integrity": "sha512-m9gTwRkhy2lvCPe6QJp4d3G1TYEUHn/FzJUtq9MjH46an1wJU+GdoGC5VLof8RX8Ft/DlpshApkhswDLZzHIcQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-primitive/node_modules/@radix-ui/react-slot",
+      "version": "1.2.3",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-slot/-/react-slot-1.2.3.tgz",
+      "integrity": "sha512-aeNmHnBxbi2St0au6VBVC7JXFlhLlOnvIIlePNniyUNAClzmtAUEY8/pBiK3iHjufOlwA+c20/8jngo7xcrg8A==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-callback-ref",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-use-callback-ref/-/react-use-callback-ref-1.1.1.tgz",
+      "integrity": "sha512-FkBMwD+qbGQeMu1cOHnuGB6x4yzPjho8ap5WtbEJ26umhgqVXbhekKUQO+hZEL1vU92a3wHwdp0HAcqAUF5iDg==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-controllable-state",
+      "version": "1.2.2",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-use-controllable-state/-/react-use-controllable-state-1.2.2.tgz",
+      "integrity": "sha512-BjasUjixPFdS+NKkypcyyN5Pmg83Olst0+c6vGov0diwTEo6mgdqVR6hxcEgFuh4QrAs7Rc+9KuGJ9TVCj0Zzg==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-effect-event",
+      "version": "0.0.2",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-use-effect-event/-/react-use-effect-event-0.0.2.tgz",
+      "integrity": "sha512-Qp8WbZOBe+blgpuUT+lw2xheLP8q0oatc9UpmiemEICxGvFLYmHm9QowVZGHtJlGbS6A6yJ3iViad/2cVjnOiA==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-escape-keydown",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-use-escape-keydown/-/react-use-escape-keydown-1.1.1.tgz",
+      "integrity": "sha512-Il0+boE7w/XebUHyBjroE+DbByORGR9KKmITzbR7MyQ4akpORYP/ZmbhAr0DG7RmmBqoOnZdy2QlvajJ2QA59g==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-layout-effect",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmjs.org/@radix-ui/react-use-layout-effect/-/react-use-layout-effect-1.1.1.tgz",
+      "integrity": "sha512-RbJRS4UWQFkzHTTwVymMTUv8EqYhOp8dOOviLj2ugtTiXRaRQS7GLGxZTLL1jWhMeoSCf5zmcZkqTl9IiYfXcQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/@rollup/rollup-linux-x64-gnu",
+      "version": "4.60.1",
+      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-x64-gnu/-/rollup-linux-x64-gnu-4.60.1.tgz",
+      "integrity": "sha512-77PpsFQUCOiZR9+LQEFg9GClyfkNXj1MP6wRnzYs0EeWbPcHs02AXu4xuUbM1zhwn3wqaizle3AEYg5aeoohhg==",
+      "hasInstallScript": false,
+      "os": [
+        "linux"
+      ],
+      "cpu": [
+        "x64"
+      ]
+    },
+    {
+      "path": "node_modules/@types/estree",
+      "version": "1.0.8",
+      "resolved": "https://registry.npmjs.org/@types/estree/-/estree-1.0.8.tgz",
+      "integrity": "sha512-dWHzHa2WqEXI/O1E9OjrocMTKJl2mSrEolh1Iomrv6U+JuNwaHXsXx9bLu5gG7BUWFIN0skIQJQ/L1rIex4X6w==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/aria-hidden",
+      "version": "1.2.6",
+      "resolved": "https://registry.npmjs.org/aria-hidden/-/aria-hidden-1.2.6.tgz",
+      "integrity": "sha512-ik3ZgC9dY/lYVVM++OISsaYDeg1tb0VtP5uL3ouh1koGOaUMDPpbFIei4JkFimWUFPn90sbMNMXQAIVOlnYKJA==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/clsx",
+      "version": "2.1.1",
+      "resolved": "https://registry.npmjs.org/clsx/-/clsx-2.1.1.tgz",
+      "integrity": "sha512-eYm0QWBtUrBWZWG0d386OGAw16Z995PiOVo2B7bjWSbHedGl5e0ZWaq65kOGgUSNesEIDkB9ISbTg/JK9dhCZA==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/detect-node-es",
+      "version": "1.1.0",
+      "resolved": "https://registry.npmjs.org/detect-node-es/-/detect-node-es-1.1.0.tgz",
+      "integrity": "sha512-ypdmJU/TbBby2Dxibuv7ZLW3Bs1QEmM7nHjEANfohJLvE0XVujisn1qPJcZxg+qDucsr+bP6fLD1rPS3AhJ7EQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/esbuild",
+      "version": "0.25.12",
+      "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.25.12.tgz",
+      "integrity": "sha512-bbPBYYrtZbkt6Os6FiTLCTFxvq4tt3JKall1vRwshA3fdVztsLAatFaZobhkBC8/BrPetoa0oksYoKXoG4ryJg==",
+      "hasInstallScript": true
+    },
+    {
+      "path": "node_modules/fdir",
+      "version": "6.5.0",
+      "resolved": "https://registry.npmjs.org/fdir/-/fdir-6.5.0.tgz",
+      "integrity": "sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/get-nonce",
+      "version": "1.0.1",
+      "resolved": "https://registry.npmjs.org/get-nonce/-/get-nonce-1.0.1.tgz",
+      "integrity": "sha512-FJhYRoDaiatfEkUK8HKlicmu/3SGFD51q3itKDGoSTysQJBnfOcxU5GxnhE1E6soB76MbT0MBtnKJuXyAx+96Q==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/js-tokens",
+      "version": "4.0.0",
+      "resolved": "https://registry.npmjs.org/js-tokens/-/js-tokens-4.0.0.tgz",
+      "integrity": "sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/loose-envify",
+      "version": "1.4.0",
+      "resolved": "https://registry.npmjs.org/loose-envify/-/loose-envify-1.4.0.tgz",
+      "integrity": "sha512-lyuxPGr/Wfhrlem2CL/UcnUc1zcqKAImBDzukY7Y5F/yQiNdko6+fRLevlw1HgMySw7f611UIY408EtxRSoK3Q==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/lucide-react",
+      "version": "0.487.0",
+      "resolved": "https://registry.npmjs.org/lucide-react/-/lucide-react-0.487.0.tgz",
+      "integrity": "sha512-aKqhOQ+YmFnwq8dWgGjOuLc8V1R9/c/yOd+zDY4+ohsR2Jo05lSGc3WsstYPIzcTpeosN7LoCkLReUUITvaIvw==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/nanoid",
+      "version": "3.3.20",
+      "resolved": "https://registry.npmjs.org/nanoid/-/nanoid-3.3.20.tgz",
+      "integrity": "sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/picocolors",
+      "version": "1.1.1",
+      "resolved": "https://registry.npmjs.org/picocolors/-/picocolors-1.1.1.tgz",
+      "integrity": "sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/picomatch",
+      "version": "4.0.4",
+      "resolved": "https://registry.npmjs.org/picomatch/-/picomatch-4.0.4.tgz",
+      "integrity": "sha512-QP88BAKvMam/3NxH6vj2o21R6MjxZUAd6nlwAS/pnGvN9IVLocLHxGYIzFhg6fUQ+5th6P4dv4eW9jX3DSIj7A==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/postcss",
+      "version": "8.5.35",
+      "resolved": "https://registry.npmjs.org/postcss/-/postcss-8.5.35.tgz",
+      "integrity": "sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/react",
+      "version": "18.3.1",
+      "resolved": "https://registry.npmjs.org/react/-/react-18.3.1.tgz",
+      "integrity": "sha512-wS+hAgJShR0KhEvPJArfuPVN1+Hz1t0Y6n5jLrGQbkb4urgPE/0Rve+1kMB1v/oWgHgm4WIcV+i7F2pTVj+2iQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/react-dom",
+      "version": "18.3.1",
+      "resolved": "https://registry.npmjs.org/react-dom/-/react-dom-18.3.1.tgz",
+      "integrity": "sha512-5m4nQKp+rZRb09LNH59GM4BxTh9251/ylbKIbpe7TpGxfJ+9kv6BLkLBXIjjspbgbnIBNqlI23tRnTWT0snUIw==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/react-remove-scroll",
+      "version": "2.7.2",
+      "resolved": "https://registry.npmjs.org/react-remove-scroll/-/react-remove-scroll-2.7.2.tgz",
+      "integrity": "sha512-Iqb9NjCCTt6Hf+vOdNIZGdTiH1QSqr27H/Ek9sv/a97gfueI/5h1s3yRi1nngzMUaOOToin5dI1dXKdXiF+u0Q==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/react-remove-scroll-bar",
+      "version": "2.3.8",
+      "resolved": "https://registry.npmjs.org/react-remove-scroll-bar/-/react-remove-scroll-bar-2.3.8.tgz",
+      "integrity": "sha512-9r+yi9+mgU33AKcj6IbT9oRCO78WriSj6t/cF8DWBZJ9aOGPOTEDvdUDz1FwKim7QXWwmHqtdHnRJfhAxEG46Q==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/react-style-singleton",
+      "version": "2.2.3",
+      "resolved": "https://registry.npmjs.org/react-style-singleton/-/react-style-singleton-2.2.3.tgz",
+      "integrity": "sha512-b6jSvxvVnyptAiLjbkWLE/lOnR4lfTtDAl+eUC7RZy+QQWc6wRzIV2CE6xBuMmDxc2qIihtDCZD5NPOFl7fRBQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/rollup",
+      "version": "4.60.1",
+      "resolved": "https://registry.npmjs.org/rollup/-/rollup-4.60.1.tgz",
+      "integrity": "sha512-VmtB2rFU/GroZ4oL8+ZqXgSA38O6GR8KSIvWmEFv63pQ0G6KaBH9s07PO8XTXP4vI+3UJUEypOfjkGfmSBBR0w==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/scheduler",
+      "version": "0.23.2",
+      "resolved": "https://registry.npmjs.org/scheduler/-/scheduler-0.23.2.tgz",
+      "integrity": "sha512-UOShsPwz7NrMUqhR6t0hWjFduvOzbtv7toDH1/hIrfRNIDBnnBWd0CwJTGvTpngVlmwGCdP9/Zl/tVrDqcuYzQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/sonner",
+      "version": "2.0.7",
+      "resolved": "https://registry.npmjs.org/sonner/-/sonner-2.0.7.tgz",
+      "integrity": "sha512-W6ZN4p58k8aDKA4XPcx2hpIQXBRAgyiWVkYhT7CvK6D3iAu7xjvVyhQHg2/iaKJZ1XVJ4r7XuwGL+WGEK37i9w==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/source-map-js",
+      "version": "1.3.0",
+      "resolved": "https://registry.npmjs.org/source-map-js/-/source-map-js-1.3.0.tgz",
+      "integrity": "sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/tailwind-merge",
+      "version": "3.4.0",
+      "resolved": "https://registry.npmjs.org/tailwind-merge/-/tailwind-merge-3.4.0.tgz",
+      "integrity": "sha512-uSaO4gnW+b3Y2aWoWfFpX62vn2sR3skfhbjsEnaBI81WD1wBLlHZe5sWf0AqjksNdYTbGBEd0UasQMT3SNV15g==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/tinyglobby",
+      "version": "0.2.15",
+      "resolved": "https://registry.npmjs.org/tinyglobby/-/tinyglobby-0.2.15.tgz",
+      "integrity": "sha512-j2Zq4NyQYG5XMST4cbs02Ak8iJUdxRM0XI5QyxXuZOzKOINmWurp3smXu3y5wDcJrptwpSjgXHzIQxR0omXljQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/tslib",
+      "version": "2.8.1",
+      "resolved": "https://registry.npmjs.org/tslib/-/tslib-2.8.1.tgz",
+      "integrity": "sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/use-callback-ref",
+      "version": "1.3.3",
+      "resolved": "https://registry.npmjs.org/use-callback-ref/-/use-callback-ref-1.3.3.tgz",
+      "integrity": "sha512-jQL3lRnocaFtu3V00JToYz/4QkNWswxijDaCVNZRiRTO3HQDLsdu1ZtmIUvV4yPp+rvWm5j0y0TG/S61cuijTg==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/use-sidecar",
+      "version": "1.1.3",
+      "resolved": "https://registry.npmjs.org/use-sidecar/-/use-sidecar-1.1.3.tgz",
+      "integrity": "sha512-Fedw0aZvkhynoPYlA5WXrMCAMm+nSWdZt6lzJQ7Ok8S6Q+VsHmHpRWndVRJ8Be0ZbkfPc5LRYH+5XrzXcEeLRQ==",
+      "hasInstallScript": false
+    },
+    {
+      "path": "node_modules/vite",
+      "version": "6.4.6",
+      "resolved": "https://registry.npmjs.org/vite/-/vite-6.4.6.tgz",
+      "integrity": "sha512-RtsraAwEG68idOA6iUOoIpOlcSKROnf815aIq9qHTSrDNpLoBrBa12suyfcEd8qn0xwOVQI1Yhm1GbmTjF600A==",
+      "hasInstallScript": false
+    }
+  ],
+  "lockEdges": [
+    {
+      "path": "node_modules/react",
+      "name": "loose-envify",
+      "range": "^1.1.0",
+      "kind": "required",
+      "dest": "node_modules/loose-envify",
+      "version": "1.4.0"
+    },
+    {
+      "path": "node_modules/react-dom",
+      "name": "loose-envify",
+      "range": "^1.1.0",
+      "kind": "required",
+      "dest": "node_modules/loose-envify",
+      "version": "1.4.0"
+    },
+    {
+      "path": "node_modules/react-dom",
+      "name": "scheduler",
+      "range": "^0.23.2",
+      "kind": "required",
+      "dest": "node_modules/scheduler",
+      "version": "0.23.2"
+    },
+    {
+      "path": "node_modules/react-dom",
+      "name": "react",
+      "range": "^18.3.1",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/lucide-react",
+      "name": "react",
+      "range": "^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/sonner",
+      "name": "react",
+      "range": "^18.0.0 || ^19.0.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/sonner",
+      "name": "react-dom",
+      "range": "^18.0.0 || ^19.0.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react-dom",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/primitive",
+      "range": "1.1.3",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/primitive",
+      "version": "1.1.3"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-compose-refs",
+      "range": "1.1.2",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-compose-refs",
+      "version": "1.1.2"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-context",
+      "range": "1.1.2",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-context",
+      "version": "1.1.2"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-dismissable-layer",
+      "range": "1.1.11",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-dismissable-layer",
+      "version": "1.1.11"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-focus-guards",
+      "range": "1.1.3",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-focus-guards",
+      "version": "1.1.3"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-focus-scope",
+      "range": "1.1.7",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-focus-scope",
+      "version": "1.1.7"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-id",
+      "range": "1.1.1",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-id",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-portal",
+      "range": "1.1.9",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-portal",
+      "version": "1.1.9"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-presence",
+      "range": "1.1.5",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-presence",
+      "version": "1.1.5"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-primitive",
+      "range": "2.1.3",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-primitive",
+      "version": "2.1.3"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-slot",
+      "range": "1.2.3",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-dialog/node_modules/@radix-ui/react-slot",
+      "version": "1.2.3"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "@radix-ui/react-use-controllable-state",
+      "range": "1.2.2",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-controllable-state",
+      "version": "1.2.2"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "aria-hidden",
+      "range": "^1.2.4",
+      "kind": "required",
+      "dest": "node_modules/aria-hidden",
+      "version": "1.2.6"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "react-remove-scroll",
+      "range": "^2.6.3",
+      "kind": "required",
+      "dest": "node_modules/react-remove-scroll",
+      "version": "2.7.2"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog",
+      "name": "react-dom",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react-dom",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/vite",
+      "name": "esbuild",
+      "range": "^0.25.0",
+      "kind": "required",
+      "dest": "node_modules/esbuild",
+      "version": "0.25.12"
+    },
+    {
+      "path": "node_modules/vite",
+      "name": "fdir",
+      "range": "^6.4.4",
+      "kind": "required",
+      "dest": "node_modules/fdir",
+      "version": "6.5.0"
+    },
+    {
+      "path": "node_modules/vite",
+      "name": "picomatch",
+      "range": "^4.0.2",
+      "kind": "required",
+      "dest": "node_modules/picomatch",
+      "version": "4.0.4"
+    },
+    {
+      "path": "node_modules/vite",
+      "name": "postcss",
+      "range": "^8.5.3",
+      "kind": "required",
+      "dest": "node_modules/postcss",
+      "version": "8.5.35"
+    },
+    {
+      "path": "node_modules/vite",
+      "name": "rollup",
+      "range": "^4.34.9",
+      "kind": "required",
+      "dest": "node_modules/rollup",
+      "version": "4.60.1"
+    },
+    {
+      "path": "node_modules/vite",
+      "name": "tinyglobby",
+      "range": "^0.2.13",
+      "kind": "required",
+      "dest": "node_modules/tinyglobby",
+      "version": "0.2.15"
+    },
+    {
+      "path": "node_modules/loose-envify",
+      "name": "js-tokens",
+      "range": "^3.0.0 || ^4.0.0",
+      "kind": "required",
+      "dest": "node_modules/js-tokens",
+      "version": "4.0.0"
+    },
+    {
+      "path": "node_modules/scheduler",
+      "name": "loose-envify",
+      "range": "^1.1.0",
+      "kind": "required",
+      "dest": "node_modules/loose-envify",
+      "version": "1.4.0"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-compose-refs",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-context",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dismissable-layer",
+      "name": "@radix-ui/primitive",
+      "range": "1.1.3",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/primitive",
+      "version": "1.1.3"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dismissable-layer",
+      "name": "@radix-ui/react-compose-refs",
+      "range": "1.1.2",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-compose-refs",
+      "version": "1.1.2"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dismissable-layer",
+      "name": "@radix-ui/react-primitive",
+      "range": "2.1.3",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-primitive",
+      "version": "2.1.3"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dismissable-layer",
+      "name": "@radix-ui/react-use-callback-ref",
+      "range": "1.1.1",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-callback-ref",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dismissable-layer",
+      "name": "@radix-ui/react-use-escape-keydown",
+      "range": "1.1.1",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-escape-keydown",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dismissable-layer",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dismissable-layer",
+      "name": "react-dom",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react-dom",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-focus-guards",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-focus-scope",
+      "name": "@radix-ui/react-compose-refs",
+      "range": "1.1.2",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-compose-refs",
+      "version": "1.1.2"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-focus-scope",
+      "name": "@radix-ui/react-primitive",
+      "range": "2.1.3",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-primitive",
+      "version": "2.1.3"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-focus-scope",
+      "name": "@radix-ui/react-use-callback-ref",
+      "range": "1.1.1",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-callback-ref",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-focus-scope",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-focus-scope",
+      "name": "react-dom",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react-dom",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-id",
+      "name": "@radix-ui/react-use-layout-effect",
+      "range": "1.1.1",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-layout-effect",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-id",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-portal",
+      "name": "@radix-ui/react-primitive",
+      "range": "2.1.3",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-primitive",
+      "version": "2.1.3"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-portal",
+      "name": "@radix-ui/react-use-layout-effect",
+      "range": "1.1.1",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-layout-effect",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-portal",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-portal",
+      "name": "react-dom",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react-dom",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-presence",
+      "name": "@radix-ui/react-compose-refs",
+      "range": "1.1.2",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-compose-refs",
+      "version": "1.1.2"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-presence",
+      "name": "@radix-ui/react-use-layout-effect",
+      "range": "1.1.1",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-layout-effect",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-presence",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-presence",
+      "name": "react-dom",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react-dom",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-primitive",
+      "name": "@radix-ui/react-slot",
+      "range": "1.2.3",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-primitive/node_modules/@radix-ui/react-slot",
+      "version": "1.2.3"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-primitive",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-primitive",
+      "name": "react-dom",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react-dom",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog/node_modules/@radix-ui/react-slot",
+      "name": "@radix-ui/react-compose-refs",
+      "range": "1.1.2",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-compose-refs",
+      "version": "1.1.2"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-dialog/node_modules/@radix-ui/react-slot",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-controllable-state",
+      "name": "@radix-ui/react-use-effect-event",
+      "range": "0.0.2",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-effect-event",
+      "version": "0.0.2"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-controllable-state",
+      "name": "@radix-ui/react-use-layout-effect",
+      "range": "1.1.1",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-layout-effect",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-controllable-state",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/aria-hidden",
+      "name": "tslib",
+      "range": "^2.0.0",
+      "kind": "required",
+      "dest": "node_modules/tslib",
+      "version": "2.8.1"
+    },
+    {
+      "path": "node_modules/react-remove-scroll",
+      "name": "react-remove-scroll-bar",
+      "range": "^2.3.7",
+      "kind": "required",
+      "dest": "node_modules/react-remove-scroll-bar",
+      "version": "2.3.8"
+    },
+    {
+      "path": "node_modules/react-remove-scroll",
+      "name": "react-style-singleton",
+      "range": "^2.2.3",
+      "kind": "required",
+      "dest": "node_modules/react-style-singleton",
+      "version": "2.2.3"
+    },
+    {
+      "path": "node_modules/react-remove-scroll",
+      "name": "tslib",
+      "range": "^2.1.0",
+      "kind": "required",
+      "dest": "node_modules/tslib",
+      "version": "2.8.1"
+    },
+    {
+      "path": "node_modules/react-remove-scroll",
+      "name": "use-callback-ref",
+      "range": "^1.3.3",
+      "kind": "required",
+      "dest": "node_modules/use-callback-ref",
+      "version": "1.3.3"
+    },
+    {
+      "path": "node_modules/react-remove-scroll",
+      "name": "use-sidecar",
+      "range": "^1.1.3",
+      "kind": "required",
+      "dest": "node_modules/use-sidecar",
+      "version": "1.1.3"
+    },
+    {
+      "path": "node_modules/react-remove-scroll",
+      "name": "react",
+      "range": "^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/esbuild",
+      "name": "@esbuild/linux-x64",
+      "range": "0.25.12",
+      "kind": "optional",
+      "dest": "node_modules/@esbuild/linux-x64",
+      "version": "0.25.12"
+    },
+    {
+      "path": "node_modules/postcss",
+      "name": "nanoid",
+      "range": "^3.3.20",
+      "kind": "required",
+      "dest": "node_modules/nanoid",
+      "version": "3.3.20"
+    },
+    {
+      "path": "node_modules/postcss",
+      "name": "picocolors",
+      "range": "^1.1.1",
+      "kind": "required",
+      "dest": "node_modules/picocolors",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/postcss",
+      "name": "source-map-js",
+      "range": "^1.3.0",
+      "kind": "required",
+      "dest": "node_modules/source-map-js",
+      "version": "1.3.0"
+    },
+    {
+      "path": "node_modules/rollup",
+      "name": "@types/estree",
+      "range": "1.0.8",
+      "kind": "required",
+      "dest": "node_modules/@types/estree",
+      "version": "1.0.8"
+    },
+    {
+      "path": "node_modules/rollup",
+      "name": "@rollup/rollup-linux-x64-gnu",
+      "range": "4.60.1",
+      "kind": "optional",
+      "dest": "node_modules/@rollup/rollup-linux-x64-gnu",
+      "version": "4.60.1"
+    },
+    {
+      "path": "node_modules/tinyglobby",
+      "name": "fdir",
+      "range": "^6.5.0",
+      "kind": "required",
+      "dest": "node_modules/fdir",
+      "version": "6.5.0"
+    },
+    {
+      "path": "node_modules/tinyglobby",
+      "name": "picomatch",
+      "range": "^4.0.3",
+      "kind": "required",
+      "dest": "node_modules/picomatch",
+      "version": "4.0.4"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-callback-ref",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-escape-keydown",
+      "name": "@radix-ui/react-use-callback-ref",
+      "range": "1.1.1",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-callback-ref",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-escape-keydown",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-layout-effect",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-primitive/node_modules/@radix-ui/react-slot",
+      "name": "@radix-ui/react-compose-refs",
+      "range": "1.1.2",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-compose-refs",
+      "version": "1.1.2"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-primitive/node_modules/@radix-ui/react-slot",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-effect-event",
+      "name": "@radix-ui/react-use-layout-effect",
+      "range": "1.1.1",
+      "kind": "required",
+      "dest": "node_modules/@radix-ui/react-use-layout-effect",
+      "version": "1.1.1"
+    },
+    {
+      "path": "node_modules/@radix-ui/react-use-effect-event",
+      "name": "react",
+      "range": "^16.8 || ^17.0 || ^18.0 || ^19.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/react-remove-scroll-bar",
+      "name": "react-style-singleton",
+      "range": "^2.2.2",
+      "kind": "required",
+      "dest": "node_modules/react-style-singleton",
+      "version": "2.2.3"
+    },
+    {
+      "path": "node_modules/react-remove-scroll-bar",
+      "name": "tslib",
+      "range": "^2.0.0",
+      "kind": "required",
+      "dest": "node_modules/tslib",
+      "version": "2.8.1"
+    },
+    {
+      "path": "node_modules/react-remove-scroll-bar",
+      "name": "react",
+      "range": "^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/react-style-singleton",
+      "name": "get-nonce",
+      "range": "^1.0.0",
+      "kind": "required",
+      "dest": "node_modules/get-nonce",
+      "version": "1.0.1"
+    },
+    {
+      "path": "node_modules/react-style-singleton",
+      "name": "tslib",
+      "range": "^2.0.0",
+      "kind": "required",
+      "dest": "node_modules/tslib",
+      "version": "2.8.1"
+    },
+    {
+      "path": "node_modules/react-style-singleton",
+      "name": "react",
+      "range": "^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/use-callback-ref",
+      "name": "tslib",
+      "range": "^2.0.0",
+      "kind": "required",
+      "dest": "node_modules/tslib",
+      "version": "2.8.1"
+    },
+    {
+      "path": "node_modules/use-callback-ref",
+      "name": "react",
+      "range": "^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    },
+    {
+      "path": "node_modules/use-sidecar",
+      "name": "detect-node-es",
+      "range": "^1.1.0",
+      "kind": "required",
+      "dest": "node_modules/detect-node-es",
+      "version": "1.1.0"
+    },
+    {
+      "path": "node_modules/use-sidecar",
+      "name": "tslib",
+      "range": "^2.0.0",
+      "kind": "required",
+      "dest": "node_modules/tslib",
+      "version": "2.8.1"
+    },
+    {
+      "path": "node_modules/use-sidecar",
+      "name": "react",
+      "range": "^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0 || ^19.0.0-rc",
+      "kind": "peer",
+      "dest": "node_modules/react",
+      "version": "18.3.1"
+    }
+  ],
+  "packageCount": 49,
+  "uniqueIntegrity": 48,
+  "maxCompressedBytes": 268435456,
+  "maxExpandedBytes": 268435456,
+  "maxMembers": 20000,
+  "maxPackageBytes": 67108864
+}

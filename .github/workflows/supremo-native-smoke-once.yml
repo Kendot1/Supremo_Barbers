@@ -1,0 +1,37 @@
+name: Supremo isolated mounted Barber smoke (one shot)
+on:
+  push:
+    branches:
+      - diagnostic/supremo-mounted-barber-r12-once-20261230
+    paths:
+      - .github/workflows/supremo-native-smoke-once.yml
+permissions: {}
+concurrency:
+  group: supremo-mounted-barber-r12-once-20261230
+  cancel-in-progress: false
+jobs:
+  standalone-smoke:
+    if: github.repository == 'Kendot1/Supremo_Barbers' && github.ref == 'refs/heads/diagnostic/supremo-mounted-barber-r12-once-20261230' && github.event.created == true && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Bounded smoke and mounted projection (no checkout)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_REPOSITORY" = 'Kendot1/Supremo_Barbers'
+          test "$GITHUB_REF" = 'refs/heads/diagnostic/supremo-mounted-barber-r12-once-20261230'
+          test "$GITHUB_RUN_ATTEMPT" = '1'
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          dir="$(mktemp -d "$RUNNER_TEMP/supremo-smoke-XXXXXX")"
+          trap 'rm -rf -- "$dir"' EXIT
+          mkdir "$dir/home" "$dir/tmp"
+          env -i PATH=/usr/bin:/bin HOME="$dir/home" LANG=C.UTF-8 TZ=UTC \
+            /usr/bin/curl -q --silent --fail --proto '=https' --max-redirs 0 --connect-timeout 10 --max-time 30 --max-filesize 262144 \
+            --output "$dir/stage.py" "https://raw.githubusercontent.com/Kendot1/Supremo_Barbers/$GITHUB_SHA/.github/diagnostics/supremo-smoke/stage.py"
+          printf '%s  %s\n' 'e75873e04bee0f739a23945e401a6bbd822e2e62bb495ac0563d016a1c054d50' "$dir/stage.py" | sha256sum -c --status
+          env -i PATH=/usr/bin:/bin:/usr/local/bin HOME="$dir/home" TMPDIR="$dir/tmp" LANG=C.UTF-8 TZ=UTC \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" \
+            GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" ImageOS="$ImageOS" \
+            /usr/bin/python3 -IB "$dir/stage.py"

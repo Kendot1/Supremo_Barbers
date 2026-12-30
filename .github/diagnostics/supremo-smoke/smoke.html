@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-XJn15rcPDpNRVH/mymMPzqs5ZX8rBqqrqRHH0KnakRA='; connect-src 'none'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:,">
+<title>Synthetic browser smoke</title>
+</head>
+<body>
+<main>
+<h1>Browser smoke fixture</h1>
+<button type="button" id="smoke-button">Activate synthetic counter</button>
+<p>Status: <output id="smoke-status">Ready</output></p>
+<p>Clicks: <output id="smoke-count">0</output></p>
+</main>
+<script>"use strict";
+const button = document.getElementById("smoke-button");
+const count = document.getElementById("smoke-count");
+let clicks = 0;
+button.addEventListener("click", () => {
+  clicks += 1;
+  count.textContent = String(clicks);
+  document.getElementById("smoke-status").textContent = "Activated";
+});</script>
+</body>
+</html>

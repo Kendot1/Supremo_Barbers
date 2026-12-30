@@ -1,0 +1,22 @@
+{
+  "scope": "synthetic_smoke_only",
+  "published_commit": "60f297ae4d0c24cb59eb6e1ea667eec546248403",
+  "published_tree": "cbe43d838f9c7d424d374ef4a39868093559f37f",
+  "source_pin_count": 19,
+  "package_lock_blob": "4336d78f321d5ffba3e9a11cfb0fed65ea3a5151",
+  "image_oci_index": "sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199",
+  "image_linux_amd64_config": "sha256:6e4815b5ff11cda4a541946976a4d75be8ad3aa034198628327e1e251067d79e",
+  "image_linux_amd64_child_manifest": null,
+  "image_layers_verified": false,
+  "node_vendor_sha256": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+  "browser_product": "Chromium",
+  "browser_version": "161.0.8219.4",
+  "browser_revision": 1260,
+  "browser_executable_sha256": null,
+  "page_sha256": "9ff4648a7793f21e172332c594b53d70bbe1dcf4d3b3acec57b070e247c02c10",
+  "inline_script_sha256_base64": "XJn15rcPDpNRVH/mymMPzqs5ZX8rBqqrqRHH0KnakRA=",
+  "http_csp": "default-src 'none'; script-src 'sha256-XJn15rcPDpNRVH/mymMPzqs5ZX8rBqqrqRHH0KnakRA='; connect-src 'none'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "actual_runtime_gate": "HOLD_UNVERIFIED_IMAGE_CHILD_NATIVE_SANDBOX_AND_OWNER_APPROVAL",
+  "actual_browser_executed": false,
+  "actual_workflow_written": false
+}
