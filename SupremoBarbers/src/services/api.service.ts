@@ -498,6 +498,25 @@ const API = {
       );
     },
 
+    // Keep the acknowledgement envelope for the mounted barber's own profile form.
+    // The existing server self-only route remains the authorization boundary.
+    updateOwnBarberProfile: async (id: string, data: { name: string; phone: string; bio: string }) => {
+      if (USE_LOCAL_BACKEND) {
+        throw new Error('A secure server connection is required to update your profile. No changes were made.');
+      }
+      apiCache.invalidate('users:all');
+      return apiCall<unknown>(
+        `/users/${id}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ name: data.name, phone: data.phone, bio: data.bio }),
+        },
+        true,
+        undefined,
+        'envelope'
+      );
+    },
+
     changePassword: async (id: string, data: { currentPassword: string; newPassword: string }) => {
 
 

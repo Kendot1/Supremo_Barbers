@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
@@ -28,7 +28,9 @@ import {
 } from '../../services/audit-notification.service';
 import { PasswordInput, ConfirmPasswordInput } from '../../components/ui/PasswordInput';
 import { validatePassword } from '@/utils/passwordValidator';
-import { setStoredUser } from '../../utils/authStorage';
+import { setStoredUser, getAuthSession, captureStoredAuthRequestFence } from '../../utils/authStorage';
+
+type ProfileSaveFields = { name: string; phone: string; bio: string };
 
 interface BarberProfileProps {
   user: UserType;
@@ -42,10 +44,19 @@ export function BarberProfile({ user, appointments, onUserUpdate }: BarberProfil
     email: user.email,
     phone: user.phone || '',
     avatarUrl: user.avatarUrl || '',
-    bio: 'Experienced barber specializing in modern and classic cuts. Over 5 years of experience making clients look their best.',
-    specialties: 'Fade, Taper, Beard Styling, Classic Cuts',
+    bio: user.bio || '',
   });
   const [loading, setLoading] = useState(false);
+  const profileSaveAttempt = useRef<object | null>(null);
+  const profilePropsRef = useRef(user);
+  const acknowledgedProfile = useRef<{
+    userId: string; email: string; ownsStorage: () => boolean;
+    from: ProfileSaveFields; prior: ProfileSaveFields; value: ProfileSaveFields;
+  } | null>(null);
+  useEffect(() => () => {
+    profileSaveAttempt.current = null;
+    acknowledgedProfile.current = null;
+  }, []);
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
   const [showProfileConfirm, setShowProfileConfirm] = useState(false);
@@ -65,16 +76,26 @@ export function BarberProfile({ user, appointments, onUserUpdate }: BarberProfil
   const [emailLoading, setEmailLoading] = useState(false);
   const [showEmailConfirm, setShowEmailConfirm] = useState(false);
 
-  // Update profile state when user prop changes (e.g., after avatar upload)
+  // Parent profile refresh is asynchronous. A known pre-save echo must not
+  // erase acknowledged values (or a new local draft) while the refresh settles.
   useEffect(() => {
-
+    profilePropsRef.current = user;
+    const baseline = acknowledgedProfile.current;
+    const incoming = { name: user.name, phone: user.phone || '', bio: user.bio || '' };
+    const same = (a: ProfileSaveFields, b: ProfileSaveFields) =>
+      a.name === b.name && a.phone === b.phone && a.bio === b.bio;
+    const currentBaseline = baseline && baseline.userId === user.id && baseline.email === user.email &&
+      user.role === 'barber' && baseline.ownsStorage();
+    if (currentBaseline && (same(incoming, baseline.from) || same(incoming, baseline.prior) ||
+        same(incoming, baseline.value))) {
+      setProfile(prev => ({ ...prev, email: user.email, avatarUrl: user.avatarUrl || '' }));
+      return;
+    }
+    acknowledgedProfile.current = null;
     setProfile(prev => ({
-      ...prev,
-      name: user.name,
-      email: user.email,
-      phone: user.phone || '',
-      avatarUrl: user.avatarUrl || '',
+      ...prev, ...incoming, email: user.email, avatarUrl: user.avatarUrl || '',
     }));
+    if (currentBaseline) toast.info('Profile refreshed with different details. Review them before saving again.');
   }, [user]);
 
   // Calculate barber statistics
@@ -85,23 +106,86 @@ export function BarberProfile({ user, appointments, onUserUpdate }: BarberProfil
 
   const handleSaveProfile = async () => {
     setShowProfileConfirm(false);
+    if (profileSaveAttempt.current !== null) return;
+    const stored = getAuthSession<UserType>();
+    if (user.role !== 'barber' || !stored.token || stored.user?.id !== user.id ||
+        stored.user?.role !== 'barber' || stored.user.isActive === false) {
+      toast.error('Your profile session is unavailable. Sign in again before saving.');
+      return;
+    }
+    const ownsStorage = captureStoredAuthRequestFence(stored.token);
+    if (!ownsStorage()) return;
+    const payload = { name: profile.name.trim(), phone: profile.phone.trim(), bio: profile.bio.trim() };
+    if (!payload.name) {
+      toast.error('Full name is required.');
+      return;
+    }
+    const from = { name: user.name, phone: user.phone || '', bio: user.bio || '' };
+    const same = (a: ProfileSaveFields, b: ProfileSaveFields) =>
+      a.name === b.name && a.phone === b.phone && a.bio === b.bio;
+    const baseline = acknowledgedProfile.current;
+    let prior = from;
+    if (baseline) {
+      const sameOwner = baseline.userId === user.id && baseline.email === user.email && baseline.ownsStorage();
+      if (!sameOwner || !(same(from, baseline.from) || same(from, baseline.prior) || same(from, baseline.value))) {
+        // A new scope or conflicting refresh needs explicit review, not an old
+        // acknowledged draft sent against a different baseline.
+        acknowledgedProfile.current = null;
+        setProfile(prev => ({ ...prev, ...from }));
+        toast.info('Profile changed. Review the current details before saving again.');
+        return;
+      }
+      prior = baseline.value;
+    }
+    const changes = (['name', 'phone', 'bio'] as const).filter(key => payload[key] !== prior[key]);
+    if (!changes.length) {
+      toast.info('No profile changes to save.');
+      return;
+    }
+    const attempt = {};
+    profileSaveAttempt.current = attempt;
+    const owns = () => profileSaveAttempt.current === attempt && ownsStorage();
     setLoading(true);
     try {
-      // Simulate API call to update profile
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      toast.success('Profile updated successfully!', {
-        description: 'Your professional information has been saved.'
-      });
-      logProfileUpdate(user.name);
-      if (onUserUpdate) {
-        onUserUpdate({ ...user, ...profile });
+      const response = await API.users.updateOwnBarberProfile(user.id, payload);
+      if (!owns()) return;
+      const envelope = response as { success?: unknown; data?: unknown; error?: unknown; code?: unknown } | null;
+      const saved = envelope?.data as Record<string, unknown> | null | undefined;
+      if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope) ||
+          envelope.success !== true || 'error' in envelope || 'code' in envelope ||
+          !saved || typeof saved !== 'object' || Array.isArray(saved) ||
+          saved.id !== user.id || saved.role !== 'barber' || saved.isActive !== true ||
+          saved.email !== user.email || saved.name !== payload.name || saved.phone !== payload.phone ||
+          (saved.bio !== payload.bio && !(payload.bio === '' && saved.bio === null))) {
+        throw new Error('Profile update could not be confirmed');
       }
-    } catch (error) {
-      toast.error('Failed to update profile', {
-        description: 'Please try again later.'
-      });
+      // This ack confirms these account fields only, not the public listing or audit receipt.
+      const latest = profilePropsRef.current;
+      if (latest.id !== user.id || latest.role !== 'barber' || latest.email !== user.email || latest.isActive === false) return;
+      const latestFields = { name: latest.name, phone: latest.phone || '', bio: latest.bio || '' };
+      if (same(latestFields, from) || same(latestFields, prior) || same(latestFields, payload)) {
+        acknowledgedProfile.current = { userId: user.id, email: user.email, ownsStorage, from, prior, value: payload };
+        setProfile(prev => ({ ...prev, ...payload }));
+        toast.success('Profile changes saved.');
+      } else {
+        // The write was acknowledged but a conflicting authoritative prop
+        // arrived while it was pending. Preserve that prop; require review.
+        acknowledgedProfile.current = null;
+        setProfile(prev => ({ ...prev, ...latestFields }));
+        toast.info('Save acknowledged, but profile details also changed. Review the current profile.');
+      }
+      try { onUserUpdate?.(user); } catch { /* refresh is separate from the acknowledged write */ }
+      if (owns()) {
+        void logProfileUpdate(user.id, 'barber', payload.name, user.email, changes).catch(() => {});
+      }
+    } catch {
+      if (owns()) toast.error('Profile changes could not be confirmed. Refresh your profile before trying again.');
     } finally {
-      setLoading(false);
+      if (profileSaveAttempt.current === attempt) {
+        const current = owns();
+        profileSaveAttempt.current = null;
+        if (current) setLoading(false);
+      }
     }
   };
 
@@ -442,6 +526,7 @@ export function BarberProfile({ user, appointments, onUserUpdate }: BarberProfil
                   id="name"
                   value={profile.name}
                   onChange={(e) => setProfile({ ...profile, name: e.target.value })}
+                  disabled={loading}
                   className="pl-9 border-[#E8DCC8] focus:border-[#DB9D47] focus:ring-[#DB9D47]"
                 />
               </div>
@@ -456,6 +541,7 @@ export function BarberProfile({ user, appointments, onUserUpdate }: BarberProfil
                   type="tel"
                   value={profile.phone}
                   onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                  disabled={loading}
                   placeholder="09XXXXXXXXX"
                   className="pl-9 border-[#E8DCC8] focus:border-[#DB9D47] focus:ring-[#DB9D47]"
                 />
@@ -471,10 +557,11 @@ export function BarberProfile({ user, appointments, onUserUpdate }: BarberProfil
                 id="email"
                 type="email"
                 value={profile.email}
-                onChange={(e) => setProfile({ ...profile, email: e.target.value })}
+                readOnly
                 className="pl-9 border-[#E8DCC8] focus:border-[#DB9D47] focus:ring-[#DB9D47]"
               />
             </div>
+            <p className="text-xs text-[#87765E]">Use Change Email below to update this address.</p>
           </div>
 
           <div className="space-y-2">
@@ -483,6 +570,7 @@ export function BarberProfile({ user, appointments, onUserUpdate }: BarberProfil
               id="bio"
               value={profile.bio}
               onChange={(e) => setProfile({ ...profile, bio: e.target.value })}
+              disabled={loading}
               placeholder="Tell customers about your experience and expertise..."
               rows={4}
               className="border-[#E8DCC8] focus:border-[#DB9D47] focus:ring-[#DB9D47]"
@@ -493,11 +581,12 @@ export function BarberProfile({ user, appointments, onUserUpdate }: BarberProfil
             <Label htmlFor="specialties" className="text-[#5C4A3A]">Specialties</Label>
             <Input
               id="specialties"
-              value={profile.specialties}
-              onChange={(e) => setProfile({ ...profile, specialties: e.target.value })}
-              placeholder="e.g., Fade, Taper, Beard Styling"
+              value=""
+              readOnly
+              placeholder="Specialties editing is not available"
               className="border-[#E8DCC8] focus:border-[#DB9D47] focus:ring-[#DB9D47]"
             />
+            <p className="text-xs text-[#87765E]">This form saves your name, phone and bio only.</p>
           </div>
 
           <Button
@@ -700,7 +789,7 @@ export function BarberProfile({ user, appointments, onUserUpdate }: BarberProfil
               Confirm Profile Changes
             </AlertDialogTitle>
             <AlertDialogDescription className="text-[#87765E]">
-              Are you sure you want to save these changes to your professional profile? This will update your information visible to customers.
+              Save changes to your name, phone and professional bio? Email and specialties are not changed here.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -709,6 +798,7 @@ export function BarberProfile({ user, appointments, onUserUpdate }: BarberProfil
             </AlertDialogCancel>
             <AlertDialogAction
               onClick={handleSaveProfile}
+              disabled={loading}
               className="bg-[#DB9D47] hover:bg-[#C88B3A] text-white"
             >
               Save Changes
