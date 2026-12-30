@@ -123,10 +123,17 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
     return '';
   };
 
+  // Display actor identity only when a human-readable name or email is available.
+  // Raw record identifiers remain internal, not actor labels.
+  const getActorDisplay = (log: AuditLog): string => {
+    if (typeof log.userName === 'string' && log.userName.trim()) return log.userName;
+    if (typeof log.userEmail === 'string' && log.userEmail.trim()) return log.userEmail;
+    return 'Unavailable actor';
+  };
+
   const filteredLogs = logs.filter(log => {
     const description = getDescription(log);
     const matchesSearch =
-      (log.id?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
       (log.userName?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
       (log.userEmail?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
       (log.action?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
@@ -343,7 +350,7 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
                         <div className="text-xs">{new Date(log.createdAt).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</div>
                       </TableCell>
                       <TableCell className="text-[#5C4A3A] hidden md:table-cell">
-                        {log.userName || log.userEmail || log.userId}
+                        {getActorDisplay(log)}
                       </TableCell>
                       <TableCell className="text-sm text-[#5C4A3A]">{formatActionName(log.action)}</TableCell>
                       <TableCell className="text-sm text-[#87765E] hidden lg:table-cell">{getDescription(log)}</TableCell>

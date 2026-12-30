@@ -43,7 +43,7 @@ function render(load,{isActive=true,searchTerm='',filterStatus='all',sortDirecti
   toast:{error:m=>messages.push(['error',m]),info:m=>messages.push(['info',m]),success:m=>messages.push(['success',m])},
   exportToCSV(rows,headers,name){if(sinkThrows)throw Error('FX download request failure');exports.push({rows:plain(rows),headers:plain(headers),name,csv:convertToCSV(rows,headers)});}},
   {codeGeneration:{strings:false,wasm:false}});
- vm.runInContext(view+handler+'\nglobalThis.out={activeLoad,logs,isLoading,loadError,filteredLogs,sortedLogs,handleExportCSV};',c,{timeout:1000});
+ vm.runInContext(view+handler+'\nglobalThis.out={activeLoad,logs,isLoading,loadError,filteredLogs,sortedLogs,getActorDisplay,handleExportCSV};',c,{timeout:1000});
  return {...c.out,exports,messages};
 }
 test('one exact active fetch and no prior or placeholder snapshot; accepted empty distinct from error',async()=>{
@@ -118,14 +118,17 @@ test('projection or download request error does not claim saved export, valid la
  const ok=lifecycle(realm());ok.effect(async()=>[row('FX-ok')]);await tick();const fail=render(ok.load(),{sinkThrows:true});fail.handleExportCSV();assert.equal(fail.exports.length,0);assert.equal(fail.messages[0][0],'error');
  const current=render(ok.load());current.handleExportCSV();assert.equal(current.exports.length,1);assert.equal(current.messages[0][0],'info');
 });
-test('actual source has one active fetch, inert unavailable/empty export, loaded labels not false 0 or success, and unchanged actor display policy',()=>{
+test('actual source has one active fetch, inert unavailable/empty export, loaded labels not false 0 or success, and bounded actor display policy',()=>{
  assert.equal((ui.match(/API\.auditLogs\.getAll\(/g)||[]).length,1);
  assert.match(ui,/if \(isActive\) void fetchLogs\(\);[\s\S]*?mounted = false[\s\S]*?\[isActive\]/);
  assert.match(ui,/disabled=\{!activeLoad \|\| sortedLogs.length === 0\}/);assert.match(ui,/activeLoad \? totalLogs : '—'/);
  assert.match(ui,/full history and branch coverage are unverified/);assert.match(ui,/\{activeLoad && \(\s*<Pagination/);assert.match(ui,/\{activeLoad && logs.length === 0/);assert.match(ui,/No audit logs were returned in this load/);
  assert.doesNotMatch(handler,/toast\.success|exported.*success/i);
- // Privacy policy of the existing record and actor fields is a separate review.
- assert.match(ui,/log\.userName \|\| log\.userEmail \|\| log\.userId/);
+ // Raw IDs remain internal; this is display/search only, not backend redaction.
+ assert.match(ui,/\{getActorDisplay\(log\)\}/);
+ assert.doesNotMatch(view,/log\.id\?\.toLowerCase\(\)/);
+ assert.doesNotMatch(ui,/log\.userName \|\| log\.userEmail \|\| log\.userId/);
+ assert.match(ui,/key=\{\x60audit-log-\$\{log\.id \|\| index\}\x60\}/);
 });
 
 test('deactivation clears prior snapshot and hides pagination/empty state; reactivation refreshes and resets page only for accepted load',async()=>{
@@ -136,4 +139,27 @@ test('deactivation clears prior snapshot and hides pagination/empty state; react
  historical.handleExportCSV();assert.equal(historical.exports.length,0);
  inactiveStop();const d=deferred();f.effect(()=>d.promise);assert.deepEqual(f.pages,[1]);assert.equal(render(f.load()).isLoading,true);
  d.resolve([row('FX-new')]);await tick();assert.deepEqual(f.pages,[1,1]);assert.equal(render(f.load()).logs[0].id,'FX-new');
+});
+
+test('actor label preserves existing visible names and emails, and never falls back to raw actor IDs',async()=>{
+ const rows=[row('FX-hidden-record-1',{userName:'Ana María',userEmail:'ana@example.invalid',userId:'FX-hidden-actor-1'}),
+  row('FX-hidden-record-2',{userName:'   ',userEmail:'visible@example.invalid',userId:'FX-hidden-actor-2'}),
+  row('FX-hidden-record-3',{userName:'',userEmail:'   ',userId:'FX-hidden-actor-3'}),
+  row('FX-hidden-record-4',{userName:null,userEmail:null,userId:'FX-hidden-actor-4'}),
+  row('FX-hidden-record-5',{userName:undefined,userEmail:undefined,userId:'FX-hidden-actor-5'})];
+ const f=lifecycle(realm());f.effect(async()=>rows);await tick();const r=render(f.load());
+ assert.deepEqual(rows.map(x=>r.getActorDisplay(x)),['Ana María','visible@example.invalid','Unavailable actor','Unavailable actor','Unavailable actor']);
+ assert.equal(r.logs.length,5);
+});
+test('hidden record and actor identifiers alone do not match search; visible name, email, action, description and type remain searchable',async()=>{
+ const rows=[row('FX-private-record-01',{userName:'Visible Alice',userEmail:'visible@example.invalid',userId:'FX-private-actor-01'}),
+  row('FX-private-record-02',{userName:null,userEmail:null,userId:'FX-private-actor-02',description:'Public detail'})];
+ const f=lifecycle(realm());f.effect(async()=>rows);await tick();
+ for(const searchTerm of ['FX-private-record-01','FX-private-actor-01','FX-private-record-02','FX-private-actor-02'])assert.equal(render(f.load(),{searchTerm}).filteredLogs.length,0);
+ for(const searchTerm of ['Visible Alice','visible@example.invalid'])assert.equal(render(f.load(),{searchTerm}).filteredLogs.length,1);
+ for(const searchTerm of ['appointment_completed','booking'])assert.equal(render(f.load(),{searchTerm}).filteredLogs.length,2);
+ assert.equal(render(f.load(),{searchTerm:'Public detail'}).filteredLogs.length,1);
+ const full=render(f.load());full.handleExportCSV();
+ assert.equal(full.exports[0].rows[0].User,'Visible Alice');assert.equal(full.exports[0].rows[1].User,'Unavailable actor');
+ assert.doesNotMatch(full.exports[0].csv,/FX-private-record|FX-private-actor/);
 });
