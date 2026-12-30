@@ -25,6 +25,7 @@ import { BarberScheduleCalendar } from "./BarberScheduleCalendar";
 import { NotificationCenter } from "../notifications/NotificationCenter";
 import type { Appointment, User } from "../../types/domain";
 import API from "../../services/api.service";
+import { getStoredAuthToken, captureStoredAuthRequestFence } from "../../utils/authStorage";
 import { isActiveAppointmentStatus } from "../../utils/appointmentRules";
 import { appointmentDateLabel, appointmentsOnManilaDay, appointmentTimeLabel, upcomingManilaAppointments } from "../../utils/appointmentSchedule";
 import { useManilaAppointmentClock } from "../../hooks/useManilaAppointmentClock";
@@ -141,14 +142,41 @@ export function BarberWorkspace({ user, onLogout, appointments: allAppointments,
       toast.error("Your barber profile is not ready yet");
       return;
     }
+    const token = getStoredAuthToken();
+    if (!token) {
+      toast.error("Sign in again before requesting an hours update.");
+      return;
+    }
+    const isCurrent = captureStoredAuthRequestFence(token);
+    if (!isCurrent()) return;
+    const requested = availability;
     setIsSavingAvailability(true);
     try {
-      await API.barbers.update(barberRecordId, { available_hours: availability });
-      toast.success("Availability saved", { description: "New booking slots will use these hours." });
-    } catch (error: any) {
-      toast.error(error?.message || "Could not save availability");
+      const result = await API.barbers.update(barberRecordId, { available_hours: requested });
+      if (!isCurrent()) return;
+      // The generic route updates the barber record, not the schedule table
+      // read by the availability preview. Never claim booking hours changed.
+      const returned = result?.available_hours;
+      const matching = result && typeof result === "object" && !Array.isArray(result) &&
+        result.id === barberRecordId && result.user_id === user.id &&
+        !("error" in result) && !("code" in result) &&
+        (!("success" in result) || result.success === true) &&
+        Array.isArray(returned) && returned.length === requested.length &&
+        requested.every((day, index) => {
+          const row = returned[index];
+          return row && typeof row === "object" && !Array.isArray(row) &&
+            row.dayOfWeek === day.dayOfWeek && row.isAvailable === day.isAvailable &&
+            row.startTime === day.startTime && row.endTime === day.endTime;
+        });
+      if (matching) {
+        toast.info("Returned hours match this request.", { description: "Booking schedule confirmation is pending. Check with the shop before relying on these hours." });
+      } else {
+        toast.error("The hours update could not be confirmed. Check with the shop before retrying.");
+      }
+    } catch {
+      if (isCurrent()) toast.error("The hours update could not be confirmed. Check with the shop before retrying.");
     } finally {
-      setIsSavingAvailability(false);
+      if (isCurrent()) setIsSavingAvailability(false);
     }
   };
 
@@ -217,7 +245,7 @@ function BarberHistory({ appointments, searchQuery, onSearch }: { appointments: 
 
 function AvailabilityEditor({ availability, setAvailability, onSave, isSaving }: { availability: AvailabilityDay[]; setAvailability: (value: AvailabilityDay[]) => void; onSave: () => void; isSaving: boolean }) {
   const updateDay = (dayOfWeek: number, changes: Partial<AvailabilityDay>) => setAvailability(availability.map((day) => day.dayOfWeek === dayOfWeek ? { ...day, ...changes } : day));
-  return <div className="space-y-6"><SectionTitle eyebrow="Open chair hours" title="Make availability easy to trust." description="These hours shape the slots customers can see. Sunday remains closed by default, but your other days are yours to tune." action={<button type="button" onClick={onSave} disabled={isSaving} className="rounded-xl bg-surface-sidebar px-4 py-2.5 text-sm font-bold text-text-on-sidebar disabled:opacity-50">{isSaving ? "Saving…" : "Save hours"}</button>} /><Surface className="overflow-hidden"><div className="divide-y divide-border-default/70">{availability.map((day) => <div key={day.dayOfWeek} className="grid gap-4 px-5 py-4 sm:grid-cols-[1fr_100px_150px_150px] sm:items-center"><div><p className="font-semibold text-text-primary/80">{dayNames[day.dayOfWeek]}</p><p className="text-xs text-text-tertiary">{day.isAvailable ? "Customers can request this day" : "Hidden from booking"}</p></div><label className="flex items-center gap-2 text-sm text-text-secondary"><input type="checkbox" checked={day.isAvailable} onChange={(event) => updateDay(day.dayOfWeek, { isAvailable: event.target.checked })} className="h-4 w-4 accent-accent-rust" /> Open</label><label className="text-xs font-bold uppercase tracking-[0.12em] text-text-tertiary">Starts<input type="time" value={day.startTime} disabled={!day.isAvailable} onChange={(event) => updateDay(day.dayOfWeek, { startTime: event.target.value })} className="mt-1 block w-full rounded-xl border border-border-default/80 bg-surface-raised px-3 py-2 text-sm font-normal tracking-normal text-text-primary/80 disabled:opacity-45" /></label><label className="text-xs font-bold uppercase tracking-[0.12em] text-text-tertiary">Ends<input type="time" value={day.endTime} disabled={!day.isAvailable} onChange={(event) => updateDay(day.dayOfWeek, { endTime: event.target.value })} className="mt-1 block w-full rounded-xl border border-border-default/80 bg-surface-raised px-3 py-2 text-sm font-normal tracking-normal text-text-primary/80 disabled:opacity-45" /></label></div>)}</div></Surface><div className="flex gap-3 rounded-2xl bg-accent-sage/15 p-4 text-sm text-accent-sage"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><p>Changes affect future availability only. Existing appointments remain protected by the appointment rules and server-side conflict checks.</p></div></div>;
+  return <div className="space-y-6"><SectionTitle eyebrow="Open chair hours" title="Request your weekly hours." description="Edit your requested hours. Booking availability is not confirmed by this editor." action={<button type="button" onClick={onSave} disabled={isSaving} className="rounded-xl bg-surface-sidebar px-4 py-2.5 text-sm font-bold text-text-on-sidebar disabled:opacity-50">{isSaving ? "Requesting…" : "Request hours update"}</button>} /><Surface className="overflow-hidden"><div className="divide-y divide-border-default/70">{availability.map((day) => <div key={day.dayOfWeek} className="grid gap-4 px-5 py-4 sm:grid-cols-[1fr_100px_150px_150px] sm:items-center"><div><p className="font-semibold text-text-primary/80">{dayNames[day.dayOfWeek]}</p><p className="text-xs text-text-tertiary">{day.isAvailable ? "Requested open hours" : "Requested closed hours"}</p></div><label className="flex items-center gap-2 text-sm text-text-secondary"><input type="checkbox" checked={day.isAvailable} onChange={(event) => updateDay(day.dayOfWeek, { isAvailable: event.target.checked })} className="h-4 w-4 accent-accent-rust" /> Open</label><label className="text-xs font-bold uppercase tracking-[0.12em] text-text-tertiary">Starts<input type="time" value={day.startTime} disabled={!day.isAvailable} onChange={(event) => updateDay(day.dayOfWeek, { startTime: event.target.value })} className="mt-1 block w-full rounded-xl border border-border-default/80 bg-surface-raised px-3 py-2 text-sm font-normal tracking-normal text-text-primary/80 disabled:opacity-45" /></label><label className="text-xs font-bold uppercase tracking-[0.12em] text-text-tertiary">Ends<input type="time" value={day.endTime} disabled={!day.isAvailable} onChange={(event) => updateDay(day.dayOfWeek, { endTime: event.target.value })} className="mt-1 block w-full rounded-xl border border-border-default/80 bg-surface-raised px-3 py-2 text-sm font-normal tracking-normal text-text-primary/80 disabled:opacity-45" /></label></div>)}</div></Surface><div role="status" className="flex gap-3 rounded-2xl bg-surface-sunken p-4 text-sm text-text-secondary"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><p>Scheduling confirmation is pending. Returned hours are not proof that customers can book them. Check with the shop before relying on this schedule.</p></div></div>;
 }
 
 function CancelDialog({ appointment, onClose, onConfirm, isBusy }: { appointment: Appointment; onClose: () => void; onConfirm: () => void; isBusy: boolean }) {
