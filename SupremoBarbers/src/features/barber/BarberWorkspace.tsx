@@ -42,6 +42,7 @@ interface BarberWorkspaceProps {
   onLogout: () => void;
   appointments: Appointment[];
   onUpdateAppointments: (appointments: Appointment[]) => void;
+  onBarberStatusIntent: (appointment: Appointment, status: "confirmed" | "completed") => Promise<void>;
   onUserUpdate: (user: User) => void;
 }
 
@@ -71,7 +72,7 @@ const prettyDate = (date: string) => {
   return new Date(year, (month || 1) - 1, day || 1).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
 };
 
-export function BarberWorkspace({ user, onLogout, appointments: allAppointments, onUpdateAppointments, onUserUpdate }: BarberWorkspaceProps) {
+export function BarberWorkspace({ user, onLogout, appointments: allAppointments, onUpdateAppointments, onBarberStatusIntent, onUserUpdate }: BarberWorkspaceProps) {
   const [activeSection, setActiveSection] = useState("today");
   const [barberRecordId, setBarberRecordId] = useState<string | null>(null);
   const [availability, setAvailability] = useState<AvailabilityDay[]>(defaultAvailability);
@@ -107,6 +108,21 @@ export function BarberWorkspace({ user, onLogout, appointments: allAppointments,
   }, [user.id]);
 
   const updateAppointmentStatus = async (appointment: Appointment, status: "confirmed" | "completed" | "cancelled") => {
+    if (status !== "cancelled") {
+      setBusyAppointmentId(appointment.id);
+      try {
+        // The App owns exact current scope/record authority, response checks,
+        // uncertainty and refresh for these two status-only actions.
+        await onBarberStatusIntent(appointment, status);
+      } finally {
+        setBusyAppointmentId(null);
+      }
+      return;
+    }
+    return updateAppointmentStatusLegacy(appointment, status);
+  };
+
+  const updateAppointmentStatusLegacy = async (appointment: Appointment, status: "confirmed" | "completed" | "cancelled") => {
     setBusyAppointmentId(appointment.id);
     try {
       const updated = allAppointments.map((item) => item.id === appointment.id ? { ...item, status, ...(status === "cancelled" ? { cancellationReason: "Cancelled by barber", cancellation_reason: "Cancelled by barber", cancelledBy: user.name, cancelled_by: user.name } : {}) } : item);

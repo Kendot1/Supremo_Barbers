@@ -1,7 +1,7 @@
 import { LoadingFallback } from "./components/feedback/LoadingFallback";
 import { ErrorBoundary } from "./components/feedback/ErrorBoundary";
 import { AIChatbot } from "./features/chat/AIChatbot";
-import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from "react";
 import { Toaster } from "sonner";
 import { toast } from "sonner";
 import API from "./services/api.service";
@@ -683,6 +683,112 @@ function App() {
     });
   }, [notifications, currentUser]);
 
+  // Ordinary barber workflow status updates have a narrower contract than the
+  // shared appointment editor. Own-record and transition checks stay server-side.
+  type BarberVisitStatus = "confirmed" | "completed";
+  type BarberStatusAttempt = { row: Appointment; target: BarberVisitStatus; state: "pending" | "accepted" | "uncertain" };
+  const barberStatusAuthority = useRef({
+    snapshot: null as { scope: AppScope | null; rows: Appointment[] } | null,
+    attempts: new WeakMap<AppScope, Map<string, BarberStatusAttempt>>(),
+  }).current;
+  useLayoutEffect(() => {
+    const snapshot = { scope: activeScope, rows: appointments };
+    barberStatusAuthority.snapshot = snapshot;
+    return () => { if (barberStatusAuthority.snapshot === snapshot) barberStatusAuthority.snapshot = null; };
+  }, [activeScope, appointments, barberStatusAuthority]);
+
+  const handleBarberStatusIntent = useCallback(async (selected: Appointment, target: BarberVisitStatus) => {
+    const scope = activeScope;
+    if (!checkScope(scope) || scope.identity.role !== "barber") return;
+    const snapshot = barberStatusAuthority.snapshot;
+    const isCurrentSelection = () => checkScope(scope) && barberStatusAuthority.snapshot === snapshot
+      && snapshot?.scope === scope && snapshot.rows === appointments;
+    if (!isCurrentSelection()) {
+      toast.error("The schedule changed. Open the current appointment before updating it.");
+      return;
+    }
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!selected || typeof selected.id !== "string") return;
+    const rows = appointments.filter(row => row.id === selected.id);
+    const allowed = (target === "confirmed" && selected.status === "pending")
+      || (target === "completed" && ["confirmed", "verified", "upcoming"].includes(selected.status));
+    if (typeof selected.id !== "string" || !uuid.test(selected.id) || rows.length !== 1 || rows[0] !== selected || !allowed) {
+      toast.error("This appointment is no longer ready for that action. Check the current schedule.");
+      return;
+    }
+    const id = selected.id;
+    let attempts = barberStatusAuthority.attempts.get(scope);
+    if (!attempts) {
+      attempts = new Map();
+      barberStatusAuthority.attempts.set(scope, attempts);
+    }
+    const previous = attempts.get(id);
+    // A successful previous step must be visible in a newly loaded row before
+    // a genuinely different next step. An uncertain step cannot be blindly retried.
+    if (previous && !(previous.state === "accepted" && previous.row !== selected
+        && selected.status === previous.target && target !== previous.target)) {
+      toast.info(previous.state === "uncertain"
+        ? "We could not confirm the previous update. Check with the shop before trying again."
+        : "A prior update is pending or waiting for the refreshed appointment. Check the schedule.");
+      return;
+    }
+    const attempt: BarberStatusAttempt = { row: selected, target, state: "pending" };
+    attempts.set(id, attempt);
+    let writeStarted = false;
+    try {
+      const profile = await API.barbers.getByUserId(scope.identity.id);
+      if (!isCurrentSelection() || attempts.get(id) !== attempt) {
+        if (attempts.get(id) === attempt) attempts.delete(id);
+        if (checkScope(scope)) toast.error("The schedule changed. No appointment update was sent.");
+        return;
+      }
+      // Existing name-based display is not ownership evidence for a write.
+      // Require the authenticated profile and selected record to agree.
+      const barberId = profile?.id;
+      if (typeof barberId !== "string" || !uuid.test(barberId)
+          || profile?.user_id !== scope.identity.id
+          || (profile?.userId !== undefined && profile.userId !== scope.identity.id)
+          || selected.barber_id !== barberId
+          || (selected.barberId !== undefined && selected.barberId !== barberId)) {
+        attempts.delete(id);
+        toast.error("Could not verify this appointment belongs to your barber record. No update was sent.");
+        return;
+      }
+      writeStarted = true;
+      const result = await API.appointments.updateBarberVisitStatus(id, target);
+      if (!checkScope(scope) || attempts.get(id) !== attempt) return;
+      const response = result as { success?: unknown; data?: { id?: unknown; status?: unknown; barber_id?: unknown; barberId?: unknown } } | null;
+      const data = response?.data;
+      // The server success branch returns only success and data; an explicit
+      // error/code contradicts acknowledgement. Hold uncertainty without echoing it.
+      if (!response || typeof response !== "object" || Array.isArray(response) || response.success !== true
+          || "error" in response || "code" in response
+          || !data || typeof data !== "object" || Array.isArray(data) || data.id !== id || data.status !== target
+          || data.barber_id !== barberId || (data.barberId !== undefined && data.barberId !== barberId)) {
+        attempt.state = "uncertain";
+        toast.error("We could not confirm this appointment update. Check with the shop before trying again.");
+        void fetchAppointments(scope);
+        return;
+      }
+      attempt.state = "accepted";
+      // Do not overwrite even a newer same-session snapshot or manufacture
+      // optimistic status. The ordinary read refresh owns displayed rows.
+      toast.info("The server acknowledged the status update. Refreshing the schedule.");
+      void fetchAppointments(scope);
+    } catch (error) {
+      if (attempts.get(id) !== attempt) return;
+      if (writeStarted) attempt.state = "uncertain";
+      else attempts.delete(id);
+      if (!handleScopeError(scope, error)) return;
+      if (writeStarted) {
+        toast.error("We could not confirm this appointment update. Check with the shop before trying again.");
+        void fetchAppointments(scope);
+      } else {
+        toast.error("Could not verify your barber record. No appointment update was sent.");
+      }
+    }
+  }, [activeScope, appointments, barberStatusAuthority, checkScope, handleScopeError, fetchAppointments]);
+
   // Show loading state
   if (isLoading) {
     return (
@@ -791,6 +897,7 @@ function App() {
             onLogout={handleLogout}
             appointments={appointments}
             onUpdateAppointments={handleUpdateAppointments}
+            onBarberStatusIntent={handleBarberStatusIntent}
             onUserUpdate={handleUserUpdate}
           />
         </Suspense>

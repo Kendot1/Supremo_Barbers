@@ -852,6 +852,23 @@ const API = {
       return result;
     },
 
+    // Existing barber visit buttons must send only their specific status intent
+    // and retain the exact success envelope instead of generic data unwrapping.
+    updateBarberVisitStatus: async (id: string, status: "confirmed" | "completed"): Promise<unknown> => {
+      if (USE_LOCAL_BACKEND) throw new Error('Verified barber status updates require the authenticated server');
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+          || (status !== "confirmed" && status !== "completed")) throw new Error('Invalid barber status intent');
+      try {
+        return await apiCall<unknown>(
+          `/appointments/${id}`,
+          { method: 'PUT', body: JSON.stringify({ status }) },
+          true, undefined, 'envelope'
+        );
+      } finally {
+        apiCache.invalidatePattern(/^appointments/);
+      }
+    },
+
     delete: async (_id: string): Promise<{ message: string }> => {
       throw new Error('Permanent appointment deletion is disabled. Records are retained.');
     },
