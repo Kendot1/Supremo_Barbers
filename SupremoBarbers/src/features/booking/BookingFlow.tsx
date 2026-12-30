@@ -502,16 +502,27 @@ export function BookingFlow({
     return service?.duration || 30;
   };
 
+  // The selected services are scheduled consecutively, so reserve the whole
+  // visit in the preview rather than just the most recently selected service.
+  const selectedDurationMinutes = useMemo(() => {
+    if (!selectedServices.length ||
+        selectedServices.some(service => !Number.isFinite(service.duration) || service.duration <= 0)) {
+      return null;
+    }
+    const total = selectedServices.reduce((sum, service) => sum + service.duration, 0);
+    return Number.isFinite(total) && total > 0 ? total : null;
+  }, [selectedServices]);
+
   // Check if a time slot is available considering service duration and overlaps
   const isTimeDisabled = (time: string): boolean => {
-    if (!selectedBarber || !selectedDate || !selectedService)
+    if (!selectedBarber || !selectedDate || !selectedService || selectedDurationMinutes === null)
       return true;
 
     const dateString = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, "0")}-${String(selectedDate.getDate()).padStart(2, "0")}`;
     if (bookingStartError(selectedDate, time, new Date(appointmentClock))) return true;
     const newBookingStart = timeToMinutes(time);
     const newBookingEnd =
-      newBookingStart + selectedService.duration;
+      newBookingStart + selectedDurationMinutes;
 
     return allRelevantAppointments.some((apt) => {
       // Only consider active appointments (not cancelled or completed)
@@ -541,14 +552,14 @@ export function BookingFlow({
   const areAllSlotsBooked = useMemo(() => {
     if (!selectedDate || !selectedBarber || !selectedService) return false;
     return timeSlots.every((time) => isTimeDisabled(time));
-  }, [selectedDate, selectedBarber, selectedService, allRelevantAppointments, appointmentClock]);
+  }, [selectedDate, selectedBarber, selectedService, selectedDurationMinutes, allRelevantAppointments, appointmentClock]);
 
   // Only suggest a future Manila slot using the existing overlap rules.
   const getNextAvailableDate = useMemo(() => {
-    if (!selectedBarber || !selectedService) return null;
+    if (!selectedBarber || !selectedService || selectedDurationMinutes === null) return null;
     return findNextManilaBookingSlot(timeSlots, new Date(appointmentClock), (dateString, time) => {
       const bookingStart = timeToMinutes(time);
-      const bookingEnd = bookingStart + selectedService.duration;
+      const bookingEnd = bookingStart + selectedDurationMinutes;
       return allRelevantAppointments.some((apt) => {
         if (apt.barber !== selectedBarber.name || apt.date !== dateString ||
             !isActiveAppointmentStatus(apt.status)) return false;
@@ -557,7 +568,7 @@ export function BookingFlow({
         return bookingStart < existingEnd && bookingEnd > existingStart;
       });
     });
-  }, [selectedBarber, selectedService, allRelevantAppointments, appointmentClock]);
+  }, [selectedBarber, selectedService, selectedDurationMinutes, allRelevantAppointments, appointmentClock]);
 
   const handleServiceSelect = useCallback((serviceId: string) => {
     if (paymentRecoveryRef.current || bookingSubmissionActiveRef.current) return;
