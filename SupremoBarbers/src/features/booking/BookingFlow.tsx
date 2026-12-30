@@ -51,7 +51,7 @@ import { toast } from "sonner";
 import { cn } from "../../components/ui/utils";
 import type { User as UserType, Appointment } from "../../types/domain";
 import { ScrollArea } from "../../components/ui/scroll-area";
-import { isActiveAppointmentStatus, parseDateOnly } from "../../utils/appointmentRules";
+import { isActiveAppointmentStatus, parseDateOnly, parseTimeToMinutes } from "../../utils/appointmentRules";
 import { useManilaAppointmentClock } from "../../hooks/useManilaAppointmentClock";
 import { bookingCivilDate, bookingStartError, findNextManilaBookingSlot, isFutureManilaSlot, isWithinManilaBookingDateRange } from "../../utils/bookingSlotWindow";
 
@@ -506,20 +506,51 @@ export function BookingFlow({
   // visit in the preview rather than just the most recently selected service.
   const selectedDurationMinutes = useMemo(() => {
     if (!selectedServices.length ||
-        selectedServices.some(service => !Number.isFinite(service.duration) || service.duration <= 0)) {
+        selectedServices.some(service => !Number.isSafeInteger(service.duration) || service.duration <= 0)) {
       return null;
     }
     const total = selectedServices.reduce((sum, service) => sum + service.duration, 0);
-    return Number.isFinite(total) && total > 0 ? total : null;
+    // Every sequential start is serialized at whole-minute precision. Do
+    // not round fractional or unsafe durations into different bookings.
+    return Number.isSafeInteger(total) && total > 0 && Number.isSafeInteger(total + 1439) ? total : null;
   }, [selectedServices]);
+
+  // The existing shared parser accepts canonical minute-precision 12/24h.
+  // A database time with zero seconds is the same exact minute. Do not
+  // silently discard nonzero seconds or malformed time components.
+  const existingAppointmentMinute = (value: unknown): number | null => {
+    if (typeof value !== "string") return null;
+    const zeroSeconds = /^(\d{2}:\d{2}):00$/.exec(value.trim());
+    return parseTimeToMinutes(zeroSeconds ? zeroSeconds[1] : value);
+  };
+
+  // Scope unknown evidence to the already-selected barber and active rows.
+  // An invalid date cannot be assigned to any particular day. A malformed
+  // time on a valid date can only make that named date uncertain.
+  const hasUnknownOccupancyForDate = (dateKey: string): boolean => {
+    if (!selectedBarber) return false;
+    return allRelevantAppointments.some(apt => {
+      if (apt.barber !== selectedBarber.name || !isActiveAppointmentStatus(apt.status)) return false;
+      if (typeof apt.date !== "string" || bookingCivilDate(parseDateOnly(apt.date) || undefined) !== apt.date) return true;
+      return apt.date === dateKey && existingAppointmentMinute(apt.time) === null;
+    });
+  };
+
+  const selectedDateKey = bookingCivilDate(selectedDate);
+  const currentPreviewIssue = selectedDurationMinutes === null
+    ? "service_duration"
+    : selectedDateKey && hasUnknownOccupancyForDate(selectedDateKey)
+      ? "occupancy_timestamp"
+      : null;
 
   // Check if a time slot is available considering service duration and overlaps
   const isTimeDisabled = (time: string): boolean => {
     if (!selectedBarber || !selectedDate || !selectedService || selectedDurationMinutes === null)
       return true;
 
-    const dateString = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, "0")}-${String(selectedDate.getDate()).padStart(2, "0")}`;
-    if (bookingStartError(selectedDate, time, new Date(appointmentClock))) return true;
+    const dateString = bookingCivilDate(selectedDate);
+    if (!dateString || hasUnknownOccupancyForDate(dateString) ||
+        bookingStartError(selectedDate, time, new Date(appointmentClock))) return true;
     const newBookingStart = timeToMinutes(time);
     const newBookingEnd =
       newBookingStart + selectedDurationMinutes;
@@ -536,7 +567,8 @@ export function BookingFlow({
         return false;
       }
 
-      const existingStart = timeToMinutes(apt.time);
+      const existingStart = existingAppointmentMinute(apt.time);
+      if (existingStart === null) return true;
       const existingDuration = getServiceDuration(apt.service);
       const existingEnd = existingStart + existingDuration;
 
@@ -558,12 +590,14 @@ export function BookingFlow({
   const getNextAvailableDate = useMemo(() => {
     if (!selectedBarber || !selectedService || selectedDurationMinutes === null) return null;
     return findNextManilaBookingSlot(timeSlots, new Date(appointmentClock), (dateString, time) => {
+      if (hasUnknownOccupancyForDate(dateString)) return true;
       const bookingStart = timeToMinutes(time);
       const bookingEnd = bookingStart + selectedDurationMinutes;
       return allRelevantAppointments.some((apt) => {
         if (apt.barber !== selectedBarber.name || apt.date !== dateString ||
             !isActiveAppointmentStatus(apt.status)) return false;
-        const existingStart = timeToMinutes(apt.time);
+        const existingStart = existingAppointmentMinute(apt.time);
+        if (existingStart === null) return true;
         const existingEnd = existingStart + getServiceDuration(apt.service);
         return bookingStart < existingEnd && bookingEnd > existingStart;
       });
@@ -761,6 +795,13 @@ export function BookingFlow({
     if (!selectedDate || !selectedTime || !selectedBarber || !selectedServices.length) return;
     if (!currentPaymentSelection().pricingValid) {
       toast.error("The selected service price cannot be confirmed. Contact the shop.");
+      return;
+    }
+    // Do not enter a new payment review from a preview whose duration or
+    // known active occupancy timestamp cannot be interpreted. Existing
+    // exposed-attempt recovery remains governed by its existing fence.
+    if (!paymentAttemptRef.current && currentPreviewIssue !== null) {
+      toast.error("The selected booking details cannot be confirmed. Contact the shop before continuing.");
       return;
     }
     // Step 4 itself shows the payment QR, not just the subsequent dialog.
@@ -1803,6 +1844,16 @@ export function BookingFlow({
                     <CalendarDays className="w-12 h-12 text-[#E8DCC8] mx-auto mb-3" />
                     <p className="text-sm text-[#87765E]">
                       Select a date first
+                    </p>
+                  </div>
+                ) : currentPreviewIssue !== null ? (
+                  <div role="status" className="border-2 border-[#DB9D47] bg-[#FFF9F0] rounded-lg p-6 text-center">
+                    <AlertCircle className="w-12 h-12 text-[#DB9D47] mx-auto mb-3" />
+                    <p className="text-sm text-[#5C4A3A] font-medium mb-2">
+                      {currentPreviewIssue === "service_duration" ? "Service duration cannot be confirmed" : "Availability cannot be confirmed"}
+                    </p>
+                    <p className="text-xs text-[#87765E]">
+                      {currentPreviewIssue === "service_duration" ? "Choose a service with confirmed whole-minute timing or contact the shop." : "Appointment timing is incomplete. Please contact the shop."}
                     </p>
                   </div>
                 ) : areAllSlotsBooked ? (
