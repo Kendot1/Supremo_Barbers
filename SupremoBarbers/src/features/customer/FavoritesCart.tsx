@@ -42,6 +42,14 @@ interface FavoritesCartProps {
   trigger?: React.ReactNode;
 }
 
+// Favorite events carry service IDs. Count identities, not event deliveries.
+function favoriteIdsFromRows(rows: unknown): string[] {
+  if (!Array.isArray(rows)) return [];
+  return [...new Set(rows.map(row => row?.serviceId).filter(
+    (id): id is string => typeof id === "string" && id.length > 0
+  ))];
+}
+
 export function FavoritesCart({
   userId,
   onBookService,
@@ -50,7 +58,8 @@ export function FavoritesCart({
 }: FavoritesCartProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [favoriteServices, setFavoriteServices] = useState<Service[]>([]);
-  const [favoriteCount, setFavoriteCount] = useState(0);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
+  const favoriteCount = favoriteIds.length;
   const [isLoading, setIsLoading] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
@@ -61,7 +70,7 @@ export function FavoritesCart({
 
     try {
       const favorites = await API.favorites.getAll(userId);
-      setFavoriteCount(favorites?.length || 0);
+      setFavoriteIds(favoriteIdsFromRows(favorites));
     } catch (error) {
       console.error("Error fetching favorites count:", error);
     }
@@ -77,25 +86,26 @@ export function FavoritesCart({
       // Get favorite service IDs
       const favorites = await API.favorites.getAll(userId);
 
-      if (!favorites || favorites.length === 0) {
+      const favoriteServiceIds = favoriteIdsFromRows(favorites);
+      setFavoriteIds(favoriteServiceIds);
+      if (favoriteServiceIds.length === 0) {
         setFavoriteServices([]);
-        setFavoriteCount(0);
+        setSelectedServiceIds([]);
         return;
       }
-
-      // Update count immediately
-      setFavoriteCount(favorites.length);
 
       // Get all services
       const allServices = await API.services.getAll();
 
       // Filter services that are in favorites
-      const favoriteServiceIds = favorites.map((f: any) => f.serviceId);
       const favServices = allServices.filter((s: Service) =>
         favoriteServiceIds.includes(String(s.id))
       );
 
       setFavoriteServices(favServices);
+      setSelectedServiceIds(prev => prev.filter(id =>
+        favServices.some(service => String(service.id) === id)
+      ));
     } catch (error) {
       console.error("Error fetching favorites:", error);
       toast.error("Failed to load favorites");
@@ -111,13 +121,12 @@ export function FavoritesCart({
     // Listen to favorite events for real-time updates (like notifications)
     const unsubscribe = favoriteEvents.subscribe((event) => {
       // Only update if event is for current user
-      if (event.userId === userId) {
+      if (event.userId === userId && typeof event.serviceId === "string" && event.serviceId.length > 0) {
         if (event.type === 'added') {
-          // Increment count instantly
-          setFavoriteCount(prev => prev + 1);
+          setFavoriteIds(prev => prev.includes(event.serviceId) ? prev : [...prev, event.serviceId]);
         } else if (event.type === 'removed') {
-          // Decrement count instantly
-          setFavoriteCount(prev => Math.max(0, prev - 1));
+          setFavoriteIds(prev => prev.filter(id => id !== event.serviceId));
+          setSelectedServiceIds(prev => prev.filter(id => id !== event.serviceId));
 
           // Also update the detailed list if sheet is open
           if (isOpen) {
@@ -147,7 +156,7 @@ export function FavoritesCart({
       setFavoriteServices((prev) =>
         prev.filter((s) => String(s.id) !== serviceId)
       );
-      setFavoriteCount((prev) => Math.max(0, prev - 1));
+      // The successful removal event owns the count update.
 
       // Then update database
       await API.favorites.remove(userId, serviceId);
@@ -174,7 +183,7 @@ export function FavoritesCart({
       setFavoriteServices((prev) =>
         prev.filter((s) => !selectedServiceIds.includes(String(s.id)))
       );
-      setFavoriteCount((prev) => Math.max(0, prev - selectedServiceIds.length));
+      // Successful per-ID events own count updates.
 
       // Then update database
       await API.favorites.removeMultiple(userId, selectedServiceIds);
