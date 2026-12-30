@@ -194,9 +194,15 @@ export function AuditLogs({ isActive = true }: AuditLogsProps) {
         'Scope': scope,
       }));
       if (!activeLoad.isCurrent()) return;
-      exportToCSV(exportData, headers, 'supremo-barber-audit-logs-loaded');
-      if (activeLoad.isCurrent()) {
+      const result = exportToCSV(
+        exportData, headers, 'supremo-barber-audit-logs-loaded',
+        () => activeLoad.isCurrent(),
+      );
+      if (!activeLoad.isCurrent() || result === 'retired') return;
+      if (result === 'requested') {
         toast.info(`CSV export requested for ${exportData.length} loaded matching audit logs. Check your browser downloads.`);
+      } else if (result === 'unsupported') {
+        toast.error('CSV download is unavailable in this browser.');
       }
     } catch {
       if (activeLoad.isCurrent()) toast.error('Could not request the loaded audit CSV.');

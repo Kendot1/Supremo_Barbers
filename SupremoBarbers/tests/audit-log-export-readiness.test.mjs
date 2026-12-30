@@ -41,7 +41,7 @@ function render(load,{isActive=true,searchTerm='',filterStatus='all',sortDirecti
  const exports=[],messages=[];
  const c=vm.createContext({load,isActive,searchTerm,filterStatus,sortDirection,sortAuditLogs,matchesAuditStatus,
   toast:{error:m=>messages.push(['error',m]),info:m=>messages.push(['info',m]),success:m=>messages.push(['success',m])},
-  exportToCSV(rows,headers,name){if(sinkThrows)throw Error('FX download request failure');exports.push({rows:plain(rows),headers:plain(headers),name,csv:convertToCSV(rows,headers)});}},
+  exportToCSV(rows,headers,name,isCurrent){assert.equal(typeof isCurrent,'function');if(!isCurrent())return 'retired';if(sinkThrows)throw Error('FX download request failure');exports.push({rows:plain(rows),headers:plain(headers),name,csv:convertToCSV(rows,headers)});return 'requested';}},
   {codeGeneration:{strings:false,wasm:false}});
  vm.runInContext(view+handler+'\nglobalThis.out={activeLoad,logs,isLoading,loadError,filteredLogs,sortedLogs,getActorDisplay,handleExportCSV};',c,{timeout:1000});
  return {...c.out,exports,messages};
@@ -162,4 +162,57 @@ test('hidden record and actor identifiers alone do not match search; visible nam
  const full=render(f.load());full.handleExportCSV();
  assert.equal(full.exports[0].rows[0].User,'Visible Alice');assert.equal(full.exports[0].rows[1].User,'Unavailable actor');
  assert.doesNotMatch(full.exports[0].csv,/FX-private-record|FX-private-actor/);
+});
+
+const actualExportCode=strip(read('../src/utils/exportUtils.ts').replace(/^export /gm,''));
+function actualDownload(load,{supported=true,retireAt='',throwAt='',searchTerm='',filterStatus='all',sortDirection='desc',omit='',timerFails=false}={}){
+ let live=true;const isCurrent=()=>live&&load.isCurrent(),calls=[],messages=[],blobs=[],timers=[];
+ const active={...load,isCurrent};
+ const hit=point=>{calls.push(point);if(retireAt===point)live=false;if(throwAt===point)throw Error('FX '+point);};
+ const link={attrs:{},style:{},parentNode:null,setAttribute(k,v){this.attrs[k]=v;hit('set:'+k)},click(){hit('click')},remove(){this.parentNode=null;calls.push('remove-own')}};
+ if(supported)link.download='';
+ const body={appendChild(l){assert.equal(l,link);l.parentNode=body;hit('append')},removeChild(l){assert.equal(l,link);l.parentNode=null;calls.push('remove')}};
+ const window={setTimeout(cb,ms){assert.equal(ms,1000);calls.push('timer');if(timerFails)throw Error('FX timer');timers.push(cb)}};
+ const document={body,createElement(tag){assert.equal(tag,'a');hit('create-anchor');return link}};
+ const URL={createObjectURL(){hit('create-url');return 'blob:fiction-audit-only'},revokeObjectURL(v){assert.equal(v,'blob:fiction-audit-only');hit('revoke')}};
+ const Blob=class {constructor(parts,opt){hit('blob');blobs.push({parts:[...parts],opt})}};
+ const toast={info:m=>messages.push(['info',m]),error:m=>messages.push(['error',m]),success:m=>messages.push(['unexpected-success',m])};
+ const context={load:active,isActive:true,searchTerm,filterStatus,sortDirection,sortAuditLogs,matchesAuditStatus,document,URL,window,Blob,toast};
+ if(omit==='body')document.body=null;else if(omit==='url')URL.createObjectURL=undefined;else if(omit==='click')link.click=undefined;else if(omit)delete context[omit];
+ const c=vm.createContext(context,{codeGeneration:{strings:false,wasm:false}});
+ vm.runInContext(actualExportCode+view+handler+'\nglobalThis.run=handleExportCSV;',c,{timeout:1000});
+ return {run:c.run,calls,messages,blobs,link,timers};
+}
+test('actual audit handler and current helper distinguish unsupported browser before any request',async()=>{
+ const f=lifecycle(realm());f.effect(async()=>[row('FX-audit-id')]);await tick();
+ for(const opt of [{supported:false},...['document','body','URL','url','Blob','window','click'].map(omit=>({omit}))]){
+  const x=actualDownload(f.load(),opt);x.run();assert.equal(x.blobs.length,0);assert(!x.calls.includes('click'));
+  assert.deepEqual(x.messages,[['error','CSV download is unavailable in this browser.']]);
+ }
+});
+test('actual helper receives audit generation closure; retirement during preparation never clicks or emits stale feedback',async()=>{
+ const f=lifecycle(realm());f.effect(async()=>[row('FX-audit-id')]);await tick();
+ for(const retireAt of ['create-anchor','blob','create-url','set:href','set:download','append']){
+  const x=actualDownload(f.load(),{retireAt});x.run();assert(!x.calls.includes('click'));assert.equal(x.link.parentNode,null);assert.equal(x.messages.length,0);assert.equal(x.timers.length,0);
+  if(['create-url','set:href','set:download','append'].includes(retireAt))assert(x.calls.includes('revoke'));
+ }
+ const atClick=actualDownload(f.load(),{retireAt:'click'});atClick.run();assert(atClick.calls.includes('click'));assert.equal(atClick.messages.length,0);assert.equal(atClick.timers.length,1);atClick.timers[0]();assert.equal(atClick.calls.at(-1),'revoke');
+});
+test('actual helper and handler request only a loaded filtered audit CSV and release owned resources without saved-file claim',async()=>{
+ const f=lifecycle(realm());f.effect(async()=>[row('FX-row-a',{userName:'Ana María',status:'warning'}),row('FX-row-b',{userName:'Other'})]);await tick();
+ const x=actualDownload(f.load(),{searchTerm:'Ana',filterStatus:'warning'});x.run();
+ assert.deepEqual(x.calls,['create-anchor','blob','create-url','set:href','set:download','append','click','remove','timer']);
+ assert.equal(x.link.parentNode,null);assert.equal(x.timers.length,1);x.timers[0]();assert.equal(x.calls.at(-1),'revoke');
+ assert.deepEqual(x.messages,[['info','CSV export requested for 1 loaded matching audit logs. Check your browser downloads.']]);
+ const csv=x.blobs[0].parts.join('');assert.match(csv,/Ana María/);assert.match(csv,/1 of 2 rows loaded/);assert.match(csv,/Full history and branch coverage are unverified/);
+ assert.doesNotMatch(csv,/FX-row-a|FX-row-b|FX-actor|Other/);assert.match(x.link.attrs.download,/^supremo-barber-audit-logs-loaded_\d{4}-\d{2}-\d{2}\.csv$/);
+ const empty=actualDownload(f.load(),{searchTerm:'no match'});empty.run();assert.equal(empty.calls.length,0);assert.equal(empty.messages[0][0],'error');
+});
+test('actual audit handler propagates fixed error for sink exceptions and preserves owned cleanup',async()=>{
+ const f=lifecycle(realm());f.effect(async()=>[row('FX-audit-id')]);await tick();
+ for(const throwAt of ['create-anchor','blob','create-url','set:href','set:download','append','click']){
+  const x=actualDownload(f.load(),{throwAt});x.run();assert.deepEqual(x.messages,[['error','Could not request the loaded audit CSV.']]);assert.equal(x.link.parentNode,null);assert.equal(x.timers.length,0);
+  if(['set:href','set:download','append','click'].includes(throwAt))assert(x.calls.includes('revoke'));
+ }
+ const timer=actualDownload(f.load(),{timerFails:true});timer.run();assert.equal(timer.calls.at(-1),'revoke');assert.equal(timer.link.parentNode,null);assert.equal(timer.messages[0][0],'info');
 });
